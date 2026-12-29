@@ -22,7 +22,9 @@ newer() { # is $1 > $2 ?
 }
 
 errors=0
-mapfile -t changed < <(git -C "$PKGS_ROOT" diff --name-only "$base"...HEAD -- pkgbuilds/ | cut -d/ -f2 | sort -u)
+diff=$(git -C "$PKGS_ROOT" diff --name-only "$base"...HEAD -- pkgbuilds/) ||
+    die "cannot compare with $base"
+mapfile -t changed < <(cut -d/ -f2 <<<"$diff" | sed '/^$/d' | sort -u)
 for name in "${changed[@]}"; do
     [[ -f $PKGS_ROOT/pkgbuilds/$name/PKGBUILD ]] || continue # removed
     git -C "$PKGS_ROOT" cat-file -e "$base:pkgbuilds/$name/PKGBUILD" 2>/dev/null || {

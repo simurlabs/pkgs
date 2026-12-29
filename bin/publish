@@ -35,10 +35,22 @@ trap 'rm -rf "$work"' EXIT
 gh release view "$tag" -R "$GITHUB_REPO" >/dev/null 2>&1 ||
     gh release create "$tag" -R "$GITHUB_REPO" --title "$REPO_NAME $channel" \
         --notes "Signed pacman repository $REPO_NAME, channel $channel. Written by CI only." >/dev/null
-gh release download "$tag" -R "$GITHUB_REPO" -D "$work" \
-    -p "$db.tar.gz" -p "$db.tar.gz.sig" -p "$REPO_NAME.files.tar.gz" -p "$REPO_NAME.files.tar.gz.sig" \
-    -p publish-log.tsv 2>/dev/null || true
-mapfile -t assets < <(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].name')
+listing=$(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].name') ||
+    die "cannot list the assets of release $tag"
+mapfile -t assets <<<"$listing"
+has_asset() { printf '%s\n' "${assets[@]}" | grep -qxF "$1"; }
+# What the channel already has must be read, or the new database would
+# drop it: a channel database that exists but cannot be downloaded stops
+# the publish. Only a channel with no database yet starts empty.
+for f in "$db.tar.gz" "$db.tar.gz.sig" "$REPO_NAME.files.tar.gz" "$REPO_NAME.files.tar.gz.sig" publish-log.tsv; do
+    if has_asset "$f"; then
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f" ||
+            die "cannot download $f from $tag; nothing was published"
+    fi
+done
+if has_asset "$db.tar.gz" && ! gpg --batch --verify "$work/$db.tar.gz.sig" "$work/$db.tar.gz" 2>/dev/null; then
+    die "$tag's $db.tar.gz does not verify; nothing was published"
+fi
 
 # Published versions, from the database (name<TAB>version).
 published() {
@@ -49,18 +61,32 @@ published() {
 declare -A have=()
 while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(published)
 
-new=()
+new=()     # files to upload and add to the database
+resume=()  # files already uploaded by a publish that stopped before the database
 for p in "$@"; do
     f=${p##*/}
     name=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgname = //p')
     ver=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgver = //p')
-    if printf '%s\n' "${assets[@]}" | grep -qxF "$f"; then
-        gh release download "$tag" -R "$GITHUB_REPO" -D "$work/old" -p "$f" >/dev/null
-        if cmp -s "$p" "$work/old/$f"; then
+    if has_asset "$f"; then
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work/old" -p "$f" ||
+            die "cannot download the published $f to compare it"
+        cmp -s "$p" "$work/old/$f" ||
+            die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
+        if [[ ${have[$name]-} == "$ver" ]]; then
             note "$f is already published with these bytes; skipped"
             continue
         fi
-        die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
+        # Uploaded, but the database never named it: finish that publish.
+        cp "$p" "$work/$f"
+        if has_asset "$f.sig"; then
+            gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f.sig" ||
+                die "cannot download $f.sig"
+        else
+            gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
+        fi
+        gpg --batch --verify "$work/$f.sig" "$work/$f" 2>/dev/null || die "$f.sig does not verify"
+        resume+=("$f")
+        continue
     fi
     if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
         die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
@@ -69,9 +95,9 @@ for p in "$@"; do
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
     new+=("$f")
 done
-((${#new[@]})) || { note "nothing new for $channel"; exit 0; }
+((${#new[@]} + ${#resume[@]})) || { note "nothing new for $channel"; exit 0; }
 
-(cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}")
+(cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
 # The fixed names pacman reads (no symlinks in a release).
 cp "$work/$db.tar.gz" "$work/$db"
 cp "$work/$db.tar.gz.sig" "$work/$db.sig"
@@ -82,8 +108,11 @@ cp "$work/$REPO_NAME.files.tar.gz.sig" "$work/$REPO_NAME.files.sig"
 for f in "${new[@]}"; do
     gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f" "$work/$f.sig"
 done
+for f in "${resume[@]}"; do
+    has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"
+done
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-for f in "${new[@]}"; do
+for f in "${new[@]}" "${resume[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$(sha256sum "$work/$f" | cut -d' ' -f1)" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
 done
 gh release upload "$tag" -R "$GITHUB_REPO" --clobber \
@@ -91,4 +120,4 @@ gh release upload "$tag" -R "$GITHUB_REPO" --clobber \
     "$work/$REPO_NAME.files" "$work/$REPO_NAME.files.sig" \
     "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files.tar.gz.sig" \
     "$work/publish-log.tsv"
-note "published to $channel: ${new[*]}"
+note "published to $channel: ${new[*]} ${resume[*]}"

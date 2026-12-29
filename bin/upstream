@@ -23,39 +23,47 @@ newer() {
     fi
 }
 
-age_seconds() {
-    local a=$1
-    case $a in
-        *h) printf '%d' $((${a%h} * 3600)) ;;
-        *d) printf '%d' $((${a%d} * 86400)) ;;
-        *) die "bad min_release_age '$a'" ;;
-    esac
+# When a tag was made: its commit's date, from a one-commit fetch.
+tag_epoch() {
+    local url=$1 tag=$2 tmp t
+    tmp=$(mktemp -d)
+    git -C "$tmp" init -q
+    if git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag" 2>/dev/null; then
+        t=$(git -C "$tmp" log -1 --format=%ct FETCH_HEAD)
+    fi
+    rm -rf "$tmp"
+    [[ -n ${t-} ]] && printf '%s\n' "$t"
 }
 
-# "VERSION<TAB>PUBLISHED_EPOCH" of every matching release, newest first.
+# "VERSION<TAB>PUBLISHED_EPOCH<TAB>TAG" of every matching release.
+# PUBLISHED_EPOCH is empty for a git tag: the caller dates only the tags
+# it would propose (tag_epoch).
 candidates() {
     local meta=$1 type re
     type=$(jq -r '.upstream.type' "$meta")
     re=$(jq -r '.upstream.version_regex' "$meta")
     case $type in
         github-release)
-            local repo auth=()
+            local repo page body auth=()
             repo=$(jq -r '.upstream.repo' "$meta")
             [[ -n ${GITHUB_TOKEN-} ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-            curl -fsSL "${auth[@]}" -H 'Accept: application/vnd.github+json' \
-                "https://api.github.com/repos/$repo/releases?per_page=50" |
+            for page in 1 2 3 4 5; do
+                body=$(curl -fsSL "${auth[@]}" -H 'Accept: application/vnd.github+json' \
+                    "https://api.github.com/repos/$repo/releases?per_page=100&page=$page") || return 1
                 jq -r --arg re "$re" '.[] | select((.draft | not) and (.prerelease | not))
                     | select(.tag_name | test($re))
-                    | "\(.tag_name | capture($re) | to_entries[0].value)\t\(.published_at | fromdateiso8601)"'
+                    | (.tag_name | match($re).captures[0].string) as $v | select($v != null)
+                    | "\($v)\t\(.published_at | fromdateiso8601)\t\(.tag_name)"' <<<"$body" || return 1
+                (($(jq length <<<"$body") == 100)) || break
+            done
             ;;
         git-tag)
-            # Tags carry no date here; the age rule needs a release date,
-            # so a tag counts from the first time the watcher sees it is
-            # not tracked: min_release_age is enforced only for releases.
-            local url
+            local url tags
             url=$(jq -r '.upstream.url' "$meta")
-            git ls-remote --tags --refs "$url" | sed 's|.*refs/tags/||' |
-                jq -Rr --arg re "$re" 'select(test($re)) | "\(capture($re) | to_entries[0].value)\t0"'
+            tags=$(git ls-remote --tags --refs "$url") || return 1
+            # shellcheck disable=SC2001  # one tag per line
+            sed 's|.*refs/tags/||' <<<"$tags" |
+                jq -Rr --arg re "$re" 'select(test($re)) | (match($re).captures[0].string) as $v | select($v != null) | "\($v)\t\t\(.)"'
             ;;
         *) return 0 ;;
     esac
@@ -68,23 +76,34 @@ case $cmd in
         names=("$@")
         ((${#names[@]})) || mapfile -t names < <(list_recipes)
         now=$(date +%s)
+        status=0
         for name in "${names[@]}"; do
             meta=$PKGS_ROOT/pkgbuilds/$name/meta.json
             [[ -f $meta ]] || continue
             [[ $(jq -r '.upstream.type' "$meta") != none ]] || continue
             current=$(recipe_json "$PKGS_ROOT/pkgbuilds/$name" | jq -r .pkgver)
-            min=$(age_seconds "$(jq -r '.upstream.min_release_age // "24h"' "$meta")")
-            best=""
-            while IFS=$'\t' read -r v published; do
-                [[ -n $v ]] || continue
-                [[ $v =~ ^[A-Za-z0-9._+]+$ ]] || continue # not a valid pkgver
-                ((published == 0 || now - published >= min)) || continue
-                if [[ -z $best ]] || newer "$v" "$best"; then best=$v; fi
-            done < <(candidates "$meta" || note "$name: could not read upstream")
-            if [[ -n $best ]] && newer "$best" "$current"; then
-                printf '%s %s %s\n' "$name" "$current" "$best"
+            min=$(duration_seconds "$(jq -r '.upstream.min_release_age // "24h"' "$meta")") ||
+                { note "$name: bad min_release_age"; status=1; continue; }
+            if ! list=$(candidates "$meta"); then
+                note "$name: could not read upstream"
+                status=1
+                continue
             fi
+            # Newest first, then the newest one old enough.
+            best=""
+            while IFS=$'\t' read -r v published tag; do
+                [[ -n $v && $v =~ ^[A-Za-z0-9._+]+$ ]] || continue
+                newer "$v" "$current" || continue
+                [[ -z $best ]] || newer "$v" "$best" || continue
+                if [[ -z $published ]]; then
+                    published=$(tag_epoch "$(jq -r '.upstream.url' "$meta")" "$tag") || continue
+                fi
+                ((now - published >= min)) || continue
+                best=$v
+            done <<<"$list"
+            [[ -n $best ]] && printf '%s %s %s\n' "$name" "$current" "$best"
         done
+        exit "$status"
         ;;
     bump)
         (($# == 2)) || die "usage: bin/upstream bump NAME VERSION"
@@ -92,10 +111,19 @@ case $cmd in
         [[ $version =~ ^[A-Za-z0-9._+]+$ ]] || die "'$version' is not a valid pkgver"
         dir=$PKGS_ROOT/pkgbuilds/$name
         [[ -f $dir/PKGBUILD ]] || die "no recipe $name"
+        # A commit pin names one commit: moving it is a person's job.
+        if recipe_json "$dir" | jq -e '[.source[], .source_x86_64[]] | any(test("#commit="))' >/dev/null; then
+            die "$name has a git source pinned by commit; move the commit by hand"
+        fi
         command -v updpkgsums >/dev/null || die "updpkgsums (pacman-contrib) is needed"
-        sed -i -E -e "s/^pkgver=.*/pkgver=$version/" -e 's/^pkgrel=.*/pkgrel=1/' "$dir/PKGBUILD"
+        sed -i -E -e "s/^pkgver=[^[:space:]]*$/pkgver=$version/" -e 's/^pkgrel=[^[:space:]]*$/pkgrel=1/' "$dir/PKGBUILD"
+        json=$(recipe_json "$dir")
+        [[ $(jq -r .pkgver <<<"$json") == "$version" ]] ||
+            die "pkgver in pkgbuilds/$name/PKGBUILD is not $version after the bump; edit it by hand"
+        [[ $(jq -r .pkgrel <<<"$json") == 1 ]] ||
+            die "pkgrel in pkgbuilds/$name/PKGBUILD is not 1 after the bump; edit it by hand"
         (cd "$dir" && updpkgsums)
-        "$PKGS_ROOT/bin/check" "$name"
+        "$PKGS_TOOLS/bin/check" "$name"
         ;;
     *) die "usage: bin/upstream check [NAME...] | bin/upstream bump NAME VERSION" ;;
 esac

@@ -66,8 +66,16 @@ recipe_version() {
 # shellcheck source=data/build.conf
 source "$PKGS_TOOLS/data/build.conf"
 
+# Only inside a throwaway container: the build and install test rewrite
+# pacman's mirror list and move every package to the snapshot day, which
+# must never happen to a real machine, even one running Arch as root.
 in_arch_container() {
-    [[ -f /etc/arch-release ]] && ((EUID == 0))
+    [[ -f /etc/arch-release ]] && ((EUID == 0)) || return 1
+    local m
+    for m in ${PKGS_CONTAINER_MARKERS:-/.dockerenv /run/.containerenv}; do
+        [[ -e $m ]] && return 0
+    done
+    return 1
 }
 
 # Point pacman at the snapshot day and move this container to it. Runs in
@@ -128,4 +136,19 @@ ldd_own_undefined() {
         [[ $obj == "$file" ]] && printf '%s\n' "$sym"
     done
     return 0
+}
+
+# The version in a tag: the first group of a match of the whole-tag regex
+# (empty when the tag does not match).
+tag_version() {
+    jq -nr --arg re "$1" --arg tag "$2" '$tag | if test($re) then match($re).captures[0].string // empty else empty end'
+}
+
+# 24h / 3d in seconds (decimal: 08h is 8 hours).
+duration_seconds() {
+    case $1 in
+        *h) printf '%d\n' $((10#${1%h} * 3600)) ;;
+        *d) printf '%d\n' $((10#${1%d} * 86400)) ;;
+        *) return 1 ;;
+    esac
 }

@@ -51,6 +51,7 @@ Start with `bin/add-package --kind source|appimage|archive NAME`; it writes
 | `auto_merge` | the watcher's pull request merges itself once all checks pass |
 | `rebuild_on` | package names whose update needs this one rebuilt (recorded for the watcher) |
 | `reproducible` | `true` turns the double-build report into a failing check |
+| `bundled_libraries` | `true` when the package's launcher puts its own library folders on the search path (AppImages); the install test's `ldd -r` then does the same |
 | `smoke` | a command run as an ordinary user after installing |
 | `ldd_ignore` | paths left out of the `ldd -r` check, each with a reason |
 

@@ -1,10 +1,12 @@
 name: Promote
 
-# Move packages from testing to stable, by hand. Each file is checked
-# against its testing signature, installed into a fresh container on the
-# snapshot day, then signed into stable; stable only moves forward and a
-# published file never changes (bin/publish). Off until publishing is set
-# up (docs/publishing.md).
+# Move packages from testing to stable, by hand. Each package is fetched
+# and installed in its own fresh container by a job that holds no key and
+# no write token; only then does the publish job, which runs nothing from
+# the packages, check each file against its testing signature and sign it
+# into stable. Stable only moves forward and a published file never
+# changes (bin/publish). Off until publishing is set up
+# (docs/publishing.md).
 on:
   workflow_dispatch:
     inputs:
@@ -16,9 +18,60 @@ permissions:
   contents: read
 
 jobs:
-  promote:
-    name: Promote to stable
+  plan:
+    name: Plan
     if: vars.PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -eu
+          read -ra names <<<"$PACKAGES"
+          for n in "${names[@]}"; do
+            [[ $n =~ ^[a-z0-9][a-z0-9@._+-]*$ ]] || { echo "::error::'$n' is not a package name"; exit 1; }
+          done
+          echo "matrix=$(printf '%s\n' "${names[@]}" | jq -Rcs 'split("\n") | map(select(length > 0))')" >>"$GITHUB_OUTPUT"
+
+  test:
+    name: Install test ${{ matrix.name }} (no key)
+    needs: plan
+    strategy:
+      fail-fast: true
+      matrix:
+        name: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq github-cli libarchive
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch from testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -eu
+          bin/promote-fetch promote "$NAME" >files.txt
+          mapfile -t files <files.txt
+          [ ${#files[@]} -eq 1 ]
+          bin/install-test "$NAME" "${files[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promote-${{ matrix.name }}
+          path: promote/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Sign into stable
+    needs: test
     environment: publish
     concurrency:
       group: publish
@@ -43,22 +96,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch, verify, install test, publish
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: promote-*
+          merge-multiple: true
+          path: promote/
+      - name: Verify against testing and publish to stable
         env:
           KEY: ${{ secrets.PKGS_SIGNING_KEY }}
           KEY_FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
           GH_TOKEN: ${{ github.token }}
-          PACKAGES: ${{ inputs.packages }}
         run: |
           set -eu
+          shopt -s nullglob
           GNUPGHOME=$(mktemp -d)
           export GNUPGHOME
           printf '%s\n' "$KEY" | gpg --batch --import
-          read -ra names <<<"$PACKAGES"
-          mapfile -t files < <(bin/promote-fetch promote "${names[@]}")
+          files=(promote/*.pkg.tar.zst)
+          [ ${#files[@]} -gt 0 ]
           for f in "${files[@]}"; do
-            n=$(bsdtar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')
-            bin/install-test "$n" "$f"
+            gpg --batch --verify "$f.sig" "$f"
           done
           bin/publish stable "${files[@]}"
           rm -rf "$GNUPGHOME"
