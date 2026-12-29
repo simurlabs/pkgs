@@ -83,6 +83,10 @@ build() {
     # without package scripts, set here because upstream's CMake passes both
     # flags to npm as one argument, which npm ignores.
     export npm_config_cache="$srcdir/npm-cache" npm_config_offline=true npm_config_ignore_scripts=true
+    # Upstream builds with -Werror (kept). The snapshot's OpenSSL is newer
+    # than the one this release was written against and marks some calls
+    # deprecated; those stay warnings, every other warning still fails.
+    export CFLAGS="$CFLAGS -Wno-error=deprecated-declarations" CXXFLAGS="$CXXFLAGS -Wno-error=deprecated-declarations"
     cmake -S sunshine -B build -Wno-dev \
         -D CMAKE_BUILD_TYPE=Release \
         -D CMAKE_INSTALL_PREFIX=/usr \
