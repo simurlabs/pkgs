@@ -626,7 +626,10 @@ if command -v bsdtar >/dev/null; then
         pub "$rel" "$a" >/dev/null
         GH_FAIL_UPLOAD=$stop pub "$rel" "$b" >/dev/null 2>&1 || true
         st=0; pub "$rel" "$b" >/dev/null 2>&1 || st=$?
-        same=no; cmp -s "$rel/simurvan-pkgs.db" "$rel/simurvan-pkgs.db.tar.gz" && cmp -s "$rel/simurvan-pkgs.files" "$rel/simurvan-pkgs.files.tar.gz" && same=yes
+        # sha256sum, not cmp: the test container has no diffutils.
+        same=no
+        [[ $(sha256sum <"$rel/simurvan-pkgs.db") == "$(sha256sum <"$rel/simurvan-pkgs.db.tar.gz")" &&
+            $(sha256sum <"$rel/simurvan-pkgs.files") == "$(sha256sum <"$rel/simurvan-pkgs.files.tar.gz")" ]] && same=yes
         unit "publish: stopped at $stop, the next publish finishes" "0 alpha beta yes" "$st $(names "$rel") $same"
     done
 fi
