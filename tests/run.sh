@@ -252,6 +252,55 @@ st=0; (cd "$uw/repo" && STUBLOG=$uw/log PATH="$uw/stub:$PATH" bash -e "$uw/step.
 unit "upstream workflow: a failed bump hands the recipe back to root" "1 chown -R root: pkgbuilds/hello" \
     "$st $(grep '^chown ' "$uw/log" | tail -n1)"
 
+# bin/publish against a release kept in a directory (tests/stubs/publish).
+if command -v bsdtar >/dev/null; then
+    pw=$tmp/publish
+    # pkg NAME VERSION: a package file in $pw/in, printed.
+    pkg() {
+        local d=$pw/in/$1-$2 f=$pw/in/$1-$2-x86_64.pkg.tar.zst
+        mkdir -p "$d" && printf 'pkgname = %s\npkgver = %s\n' "$1" "$2" >"$d/.PKGINFO"
+        bsdtar -cf "$f" --zstd -C "$d" .PKGINFO && echo "$f"
+    }
+    # pub RELEASE FILE...: bin/publish testing, its status and output.
+    pub() {
+        local rel=$1
+        shift
+        REL=$rel KEY_FPR=$(printf 'A%.0s' {1..40}) PATH="$here/tests/stubs/publish:$PATH" \
+            "$here/bin/publish" testing "$@" 2>&1
+    }
+    # names RELEASE: the package names its database holds.
+    names() { tar -xzOf "$1/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%NAME%$/{n;p}' | sort | xargs; }
+    mkdir -p "$pw/in"
+    a=$(pkg alpha 1.0-1) b=$(pkg beta 1.0-1)
+
+    # The database and its signature went up, the log did not: a retry
+    # writes the log, and a second retry does not write it twice.
+    rel=$pw/log-repair
+    st=0; GH_FAIL_UPLOAD=publish-log.tsv pub "$rel" "$a" >/dev/null || st=$?
+    st2=0; pub "$rel" "$a" >/dev/null || st2=$?
+    pub "$rel" "$a" >/dev/null || st2=$?
+    unit "publish: a retry writes a log the first publish could not upload" "1 0 1" \
+        "$st $st2 $(grep -c "alpha-1.0-1-x86_64.pkg.tar.zst" "$rel/publish-log.tsv" 2>/dev/null)"
+
+    # Only the fixed-name database is there: it is what the channel has.
+    rel=$pw/fixed-name
+    pub "$rel" "$a" >/dev/null
+    rm "$rel/simurvan-pkgs.db.tar.gz" "$rel/simurvan-pkgs.db.tar.gz.sig"
+    st=0; pub "$rel" "$b" >/dev/null || st=$?
+    unit "publish: the database is read from its fixed name when the .tar.gz is gone" "0 alpha beta" \
+        "$st $(names "$rel")"
+
+    # The two names of the database disagree: nothing is published.
+    rel=$pw/disagree
+    pub "$rel" "$a" >/dev/null
+    cp -a "$rel" "$pw/disagree-before"
+    printf 'other\n' >"$rel/simurvan-pkgs.db" && printf 'sig %s\n' "$(sha256sum <"$rel/simurvan-pkgs.db" | cut -d' ' -f1)" >"$rel/simurvan-pkgs.db.sig"
+    cp -a "$rel/simurvan-pkgs.db" "$rel/simurvan-pkgs.db.sig" "$pw/disagree-before/"
+    st=0; out=$(pub "$rel" "$b") || st=$?
+    unit "publish: a channel whose two database names disagree is refused, unchanged" "1 refused unchanged" \
+        "$st $([[ $out == *"do not match"* ]] && echo refused) $(diff -r "$rel" "$pw/disagree-before" >/dev/null && echo unchanged)"
+fi
+
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
 for wf in "$here"/.github/workflows/*.yml; do

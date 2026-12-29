@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# repo-add for tests/run.sh: NAME-VERSION/desc entries with the fields
+# bin/publish reads, a files database alongside, both "signed".
+set -eu
+while [[ $1 == --* ]]; do [[ $1 == --key ]] && shift; shift; done
+db=$(realpath -m "$1")
+shift
+d=$(mktemp -d)
+[[ ! -f $db ]] || tar -xzf "$db" -C "$d"
+for p in "$@"; do
+    info=$(bsdtar -xOf "$p" .PKGINFO)
+    n=$(sed -n 's/^pkgname = //p' <<<"$info") v=$(sed -n 's/^pkgver = //p' <<<"$info")
+    for old in "$d"/*/desc; do
+        [[ -f $old ]] && [[ $(sed -n '/^%NAME%$/{n;p}' "$old") == "$n" ]] && rm -r "${old%/desc}"
+    done
+    mkdir -p "$d/$n-$v"
+    printf '%%FILENAME%%\n%s\n\n%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n%%SHA256SUM%%\n%s\n\n' \
+        "${p##*/}" "$n" "$v" "$(sha256sum <"$p" | cut -d' ' -f1)" >"$d/$n-$v/desc"
+done
+(cd "$d" && tar -czf "$db" -- *)
+gpg --detach-sign -o "$db.sig" "$db"
+files=${db%.db.tar.gz}.files.tar.gz
+cp "$db" "$files"
+gpg --detach-sign -o "$files.sig" "$files"

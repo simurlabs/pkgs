@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# gh for tests/run.sh: one release, kept as the directory $REL. An upload
+# of the asset named $GH_FAIL_UPLOAD fails, as a network error would.
+set -eu
+[[ $1 == release ]] || exit 2
+sub=$2
+shift 3 # release SUB TAG
+dir=. clobber=0 json=0 pats=() files=()
+while (($#)); do
+    case $1 in
+        -R | -q | --title | --notes) shift 2 ;;
+        -D) dir=$2; shift 2 ;;
+        -p) pats+=("$2"); shift 2 ;;
+        --json) json=1; shift 2 ;;
+        --clobber) clobber=1; shift ;;
+        *) files+=("$1"); shift ;;
+    esac
+done
+case $sub in
+    view)
+        [[ -d $REL ]] || exit 1
+        ((json == 0)) || ls -1 "$REL" ;;
+    create) mkdir -p "$REL" ;;
+    download)
+        mkdir -p "$dir"
+        for p in "${pats[@]}"; do
+            [[ -e $REL/$p ]] || { echo "no asset $p" >&2; exit 1; }
+            cp "$REL/$p" "$dir/"
+        done ;;
+    upload)
+        for f in "${files[@]}"; do
+            b=${f##*/}
+            [[ $b != "${GH_FAIL_UPLOAD-}" ]] || { echo "upload of $b failed" >&2; exit 1; }
+            [[ ! -e $REL/$b ]] || ((clobber)) || { echo "asset $b exists" >&2; exit 1; }
+            cp "$f" "$REL/$b"
+        done ;;
+    *) exit 2 ;;
+esac
