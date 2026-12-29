@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its older build; main's builds
+# all finish (Publish reads each one).
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   plan:
     name: Plan
