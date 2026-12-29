@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Which recipes a change needs built, as a JSON matrix for CI:
+# [{"name": "...", "arch": "x86_64"}, ...]
+#
+#   bin/changed BASE_REF     recipes changed since BASE_REF; every recipe
+#                            when the tooling (bin/, lib/, data/) changed
+#   bin/changed --all        every recipe
+#   bin/changed NAME...      these recipes
+#   bin/changed --unpublished DB BASE_REF
+#                            recipes changed since BASE_REF, and every recipe
+#                            whose version the channel database DB (a
+#                            NAME.db.tar.gz) does not hold: a main build
+#                            GitHub replaced while it waited is caught up.
+#                            No DB file means the channel holds nothing
+#                            yet, so every recipe is planned. (Build fails
+#                            the plan when the database cannot be read,
+#                            and calls this only while publishing is on.)
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($#)) || die "usage: bin/changed BASE_REF | --all | NAME..."
+names=()
+if [[ $1 == --unpublished ]]; then
+    (($# == 3)) || die "usage: bin/changed --unpublished DB BASE_REF"
+    db=$2 base=$3
+    since() {
+        if git -C "$PKGS_ROOT" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+            "${BASH_SOURCE[0]}" "$base" | jq -r '.[].name'
+        else
+            list_recipes
+        fi
+    }
+    # Each input is read whole and checked: a failure inside a process
+    # substitution would otherwise go unseen and plan too little.
+    declare -A have=()
+    if [[ -f $db ]]; then
+        desc=$(tar -xzOf "$db" --wildcards '*/desc') || die "cannot read the channel database $db"
+        while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(
+            awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}' <<<"$desc"
+        )
+    fi
+    own=$(since) || die "cannot list the recipes changed since $base"
+    all=$(list_recipes) || die "cannot list the recipes"
+    lacking=()
+    while read -r n; do
+        [[ -n $n ]] || continue
+        json=$(recipe_json "$PKGS_ROOT/pkgbuilds/$n") || die "pkgbuilds/$n/PKGBUILD could not be read"
+        [[ ${have[$n]-} == "$(recipe_version "$json")" ]] || lacking+=("$n")
+    done <<<"$all"
+    mapfile -t names < <(printf '%s\n' "$own" "${lacking[@]}" | sed '/^$/d' | sort -u)
+elif [[ $1 == --all ]]; then
+    mapfile -t names < <(list_recipes)
+elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1; then
+    files=$(git -C "$PKGS_ROOT" diff --name-only "$1"...HEAD) || die "cannot compare with $1"
+    if grep -qE '^(bin|lib|data)/' <<<"$files"; then
+        mapfile -t names < <(list_recipes)
+    else
+        mapfile -t names < <(grep -E '^pkgbuilds/[^/]+/' <<<"$files" | cut -d/ -f2 | sort -u)
+    fi
+else
+    for n in "$@"; do
+        [[ -f $PKGS_ROOT/pkgbuilds/$n/PKGBUILD ]] || die "'$n' is neither a commit nor a recipe"
+    done
+    names=("$@")
+fi
+
+out=()
+for name in "${names[@]}"; do
+    dir=$PKGS_ROOT/pkgbuilds/$name
+    [[ -f $dir/PKGBUILD ]] || continue # removed in this change
+    json=$(recipe_json "$dir") || die "pkgbuilds/$name/PKGBUILD could not be read"
+    archs=$(jq -r '.arch[]' <<<"$json") || die "pkgbuilds/$name: no arch list"
+    while read -r a; do
+        [[ -n $a ]] || continue
+        [[ $a == any ]] && a=x86_64
+        out+=("$(jq -cn --arg n "$name" --arg a "$a" '{name: $n, arch: $a}')")
+    done <<<"$archs"
+done
+if ((${#out[@]})); then
+    printf '%s\n' "${out[@]}" | jq -cs 'unique'
+else
+    printf '[]\n'
+fi

@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Install built packages into a fresh Arch container on the snapshot day
+# and check them the way a machine would use them:
+#
+#   1. pacman -U resolves every dependency from the snapshot;
+#   2. pacman -Qkk finds every file as packaged;
+#   3. ldd -r on every ELF file: a missing library fails; an undefined
+#      symbol of a program itself fails (it would not start); one of a
+#      library is reported (plugins often take symbols from the program
+#      that loads them), whether ldd met it checking the library or a
+#      program that loads it. Only a package whose meta.json says
+#      "bundled_libraries": true (its launcher puts its own library
+#      folders on the search path, as an AppImage's AppRun does) is checked
+#      with those folders on LD_LIBRARY_PATH; any other package is checked
+#      as the system loads it. meta.json "ldd_ignore" may name
+#      paths (globs) to leave out, each with a reason;
+#   4. meta.json "smoke", when set, runs as an ordinary user (for example
+#      ["goose", "--version"]);
+#   5. namcap, reported only;
+#   6. the snapshot's own repositories must not carry a package of the
+#      same name: a recipe here never shadows one of theirs.
+#
+#   bin/install-test [--report FILE] RECIPE_NAME FILE.pkg.tar.zst...
+#
+# Runs as root in a throwaway Arch container (CI starts a new one).
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob globstar extglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+report=/dev/null
+[[ ${1-} == --report ]] && { report=$2; shift 2; }
+(($# >= 2)) || die "usage: bin/install-test [--report FILE] RECIPE_NAME FILE.pkg.tar.zst..."
+name=$1
+shift
+meta=$PKGS_ROOT/pkgbuilds/$name/meta.json
+[[ -f $meta ]] || die "no pkgbuilds/$name/meta.json"
+in_arch_container || die "runs as root in a throwaway Arch container"
+
+errors=0
+fail() {
+    printf 'FAIL %s\n' "$*"
+    printf -- '- FAIL %s\n' "$*" >>"$report"
+    errors=$((errors + 1))
+}
+say() {
+    printf '%s\n' "$*"
+    printf '%s\n' "$*" >>"$report"
+}
+
+pacman_extract_everything
+use_snapshot
+pacman_install binutils namcap
+files=()
+for p in "$@"; do files+=("$(realpath "$p")"); done
+say "## Install test: $name"
+say ""
+for _ in 1 2 3; do
+    pacman -U --noconfirm --noprogressbar "${files[@]}" && installed=yes && break
+    installed=no
+    sleep 15
+done
+[[ $installed == yes ]] || { fail "pacman -U could not install ${files[*]##*/}"; exit 1; }
+say "- installed: ${files[*]##*/}"
+
+mapfile -t ignore < <(jq -r '(.ldd_ignore // [])[] | .path' "$meta")
+ignored() {
+    local g
+    for g in "${ignore[@]}"; do
+        # shellcheck disable=SC2053  # glob match on purpose
+        [[ ${1#/} == ${g#/} ]] && return 0
+    done
+    return 1
+}
+
+for p in "${files[@]}"; do
+    pkg=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgname = //p')
+    if repo=$(pacman -Sp --print-format '%r/%n %v' "$pkg" 2>/dev/null) && [[ -n $repo ]]; then
+        fail "the snapshot already carries $repo; a recipe here must not shadow it"
+    fi
+    while read -r claim; do
+        [[ -n $claim ]] && fail "${claim%%:*}=${claim#*:}: the snapshot carries ${claim#*:}; a recipe here must not take it"
+    done < <(bsdtar -xOf "$p" .PKGINFO | snapshot_claims)
+    if out=$(pacman -Qkk "$pkg" 2>&1); then
+        say "- pacman -Qkk $pkg: clean"
+    else
+        fail "pacman -Qkk $pkg: $out"
+    fi
+
+    mapfile -t owned < <(pacman -Qlq "$pkg")
+    # The package's own library folders, as its launcher would set them.
+    declare -A libdirs=()
+    for f in "${owned[@]}"; do
+        [[ $f == *.so || $f == *.so.* ]] && [[ -f $f ]] && libdirs[${f%/*}]=1
+    done
+    libpath=""
+    if jq -e '.bundled_libraries == true' "$meta" >/dev/null; then
+        libpath=$(IFS=:; printf '%s' "${!libdirs[*]}")
+    fi
+    unset libdirs
+    elves=0 missing=0 undefined=0
+    for f in "${owned[@]}"; do
+        is_elf "$f" || continue
+        ignored "$f" && continue
+        elves=$((elves + 1))
+        if [[ -n $libpath ]]; then
+            lout=$(LD_LIBRARY_PATH=$libpath ldd -r "$f" 2>&1 || true)
+        else
+            lout=$(ldd -r "$f" 2>&1 || true)
+        fi
+        [[ $lout == *"not a dynamic executable"* || $lout == *"statically linked"* ]] && continue
+        if grep -q 'not found' <<<"$lout"; then
+            missing=$((missing + 1))
+            fail "ldd: $f needs a library nothing provides: $(grep 'not found' <<<"$lout" | awk '{print $1}' | sort -u | tr '\n' ' ')"
+        fi
+        own=$(ldd_own_undefined "$f" <<<"$lout")
+        if readelf -lW "$f" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+            # A program: its own symbols, and those of a bind-now library it
+            # loads, keep it from starting.
+            fatal=$(ldd_fatal_undefined "$f" <<<"$lout")
+            if [[ -n $fatal ]]; then
+                undefined=$((undefined + 1))
+                fail "ldd -r: program $f has undefined symbols: $(head -n 3 <<<"$fatal" | tr '\n' ' ')"
+            fi
+        elif [[ -n $own ]]; then
+            say "- note: library $f has $(wc -l <<<"$own") undefined symbol(s) (taken from what loads it)"
+        fi
+    done
+    say "- ldd -r $pkg: $elves ELF file(s), $missing with a missing library, $undefined program(s) with undefined symbols"
+
+    say "- namcap $pkg (report only):"
+    say '```'
+    say "$(namcap "$p" 2>&1 | head -n 40 || true)"
+    say '```'
+done
+
+mapfile -t smoke < <(jq -r '(.smoke // [])[]' "$meta")
+if ((${#smoke[@]})); then
+    id tester >/dev/null 2>&1 || useradd -m tester
+    if out=$(cd /tmp && timeout 60 runuser -u tester -- "${smoke[@]}" 2>&1); then
+        say "- smoke \`${smoke[*]}\`: ok: $(head -n 1 <<<"$out")"
+    else
+        fail "smoke \`${smoke[*]}\` failed: $(tail -n 5 <<<"$out")"
+    fi
+fi
+
+((errors == 0)) || { say ""; say "$errors problem(s)"; exit 1; }
+say ""
+say "ok"

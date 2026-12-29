@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# The upstream watcher.
+#
+#   bin/upstream check [NAME...]   print "NAME CURRENT NEW" for each recipe
+#                                  whose upstream has a newer release that
+#                                  is at least min_release_age old
+#   bin/upstream bump NAME VERSION set pkgver, pkgrel=1 and new checksums
+#                                  (needs updpkgsums: run in Arch)
+#
+# A release counts only if its whole tag matches upstream.version_regex;
+# the regex's first group is the version. Pre-releases and drafts never
+# count. GITHUB_TOKEN, when set, is used for the GitHub API.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+newer() {
+    if command -v vercmp >/dev/null; then
+        (($(vercmp "$1" "$2") > 0))
+    else
+        [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1) == "$1" ]]
+    fi
+}
+
+# When a tag was made: an annotated tag's own date, from a one-commit
+# fetch. A commit's date says nothing about when it was tagged, and a
+# lightweight tag has no date of its own, so it is never proposed by the
+# watcher (fails here); move such a pin by hand.
+# Exit 2 when the tag could not be fetched: a failed read, which fails the
+# check, unlike a lightweight tag (exit 1), which is only skipped.
+tag_epoch() {
+    local url=$1 tag=$2 tmp t=""
+    tmp=$(mktemp -d)
+    git -C "$tmp" init -q
+    if ! git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
+        rm -rf "$tmp"
+        note "tag $tag could not be fetched from $url"
+        return 2
+    fi
+    if [[ $(git -C "$tmp" cat-file -t "refs/tags/$tag") == tag ]]; then
+        t=$(git -C "$tmp" for-each-ref --format='%(taggerdate:unix)' "refs/tags/$tag")
+    fi
+    rm -rf "$tmp"
+    [[ $t =~ ^[0-9]+$ ]] || { note "tag $tag has no date of its own (lightweight); not proposed"; return 1; }
+    printf '%s\n' "$t"
+}
+
+# "VERSION<TAB>PUBLISHED_EPOCH<TAB>TAG" of every matching release.
+# PUBLISHED_EPOCH is "-" for a git tag (never empty: read would merge two
+# tabs): the caller dates only the tags it would propose (tag_epoch).
+candidates() {
+    local meta=$1 type re
+    type=$(jq -r '.upstream.type' "$meta")
+    re=$(jq -r '.upstream.version_regex' "$meta")
+    case $type in
+        github-release)
+            local repo page body auth=()
+            repo=$(jq -r '.upstream.repo' "$meta")
+            [[ -n ${GITHUB_TOKEN-} ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+            # Every page; a hundred full pages is not a release list.
+            for ((page = 1; ; page++)); do
+                ((page <= 100)) || return 1
+                body=$(curl -fsSL "${auth[@]}" -H 'Accept: application/vnd.github+json' \
+                    "https://api.github.com/repos/$repo/releases?per_page=100&page=$page") || return 1
+                jq -r --arg re "$re" '.[] | select((.draft | not) and (.prerelease | not))
+                    | select(.tag_name | test($re))
+                    | (.tag_name | match($re).captures[0].string) as $v | select($v != null)
+                    | "\($v)\t\(.published_at | fromdateiso8601)\t\(.tag_name)"' <<<"$body" || return 1
+                (($(jq length <<<"$body") == 100)) || break
+            done
+            ;;
+        git-tag)
+            local url tags
+            url=$(jq -r '.upstream.url' "$meta")
+            tags=$(git ls-remote --tags --refs "$url") || return 1
+            # shellcheck disable=SC2001  # one tag per line
+            sed 's|.*refs/tags/||' <<<"$tags" |
+                jq -Rr --arg re "$re" 'select(test($re)) | (match($re).captures[0].string) as $v | select($v != null) | "\($v)\t-\t\(.)"'
+            ;;
+        *) return 0 ;;
+    esac
+}
+
+cmd=${1-}
+shift || true
+case $cmd in
+    check)
+        names=("$@")
+        ((${#names[@]})) || mapfile -t names < <(list_recipes)
+        now=$(date +%s)
+        status=0
+        for name in "${names[@]}"; do
+            meta=$PKGS_ROOT/pkgbuilds/$name/meta.json
+            [[ -f $meta ]] || continue
+            [[ $(jq -r '.upstream.type' "$meta") != none ]] || continue
+            current=$(recipe_json "$PKGS_ROOT/pkgbuilds/$name" | jq -r .pkgver)
+            min=$(duration_seconds "$(jq -r '.upstream.min_release_age // "24h"' "$meta")") ||
+                { note "$name: bad min_release_age"; status=1; continue; }
+            if ! list=$(candidates "$meta"); then
+                note "$name: could not read upstream"
+                status=1
+                continue
+            fi
+            # Newest first, then the newest one old enough.
+            best=""
+            while IFS=$'\t' read -r v published tag; do
+                [[ -n $v && $v =~ ^[A-Za-z0-9._+]+$ ]] || continue
+                newer "$v" "$current" || continue
+                [[ -z $best ]] || newer "$v" "$best" || continue
+                if [[ $published == - ]]; then
+                    te=0
+                    published=$(tag_epoch "$(jq -r '.upstream.url' "$meta")" "$tag") || te=$?
+                    ((te != 2)) || status=1
+                    ((te == 0)) || continue
+                fi
+                ((now - published >= min)) || continue
+                best=$v
+            done <<<"$list"
+            [[ -n $best ]] && printf '%s %s %s\n' "$name" "$current" "$best"
+        done
+        exit "$status"
+        ;;
+    bump)
+        (($# == 2)) || die "usage: bin/upstream bump NAME VERSION"
+        name=$1 version=$2
+        [[ $version =~ ^[A-Za-z0-9._+]+$ ]] || die "'$version' is not a valid pkgver"
+        dir=$PKGS_ROOT/pkgbuilds/$name
+        [[ -f $dir/PKGBUILD ]] || die "no recipe $name"
+        # A commit pin names one commit: moving it is a person's job.
+        if recipe_json "$dir" | jq -e '[.source[], .source_x86_64[]] | any(test("#commit="))' >/dev/null; then
+            die "$name has a git source pinned by commit; move the commit by hand"
+        fi
+        command -v updpkgsums >/dev/null || die "updpkgsums (pacman-contrib) is needed"
+        sed -i -E -e "s/^([[:space:]]*)pkgver=[^[:space:]]*$/\1pkgver=$version/" \
+            -e 's/^([[:space:]]*)pkgrel=[^[:space:]]*$/\1pkgrel=1/' "$dir/PKGBUILD"
+        json=$(recipe_json "$dir")
+        [[ $(jq -r .pkgver <<<"$json") == "$version" ]] ||
+            die "pkgver in pkgbuilds/$name/PKGBUILD is not $version after the bump; edit it by hand"
+        [[ $(jq -r .pkgrel <<<"$json") == 1 ]] ||
+            die "pkgrel in pkgbuilds/$name/PKGBUILD is not 1 after the bump; edit it by hand"
+        (cd "$dir" && updpkgsums)
+        "$PKGS_TOOLS/bin/check" "$name"
+        ;;
+    *) die "usage: bin/upstream check [NAME...] | bin/upstream bump NAME VERSION" ;;
+esac

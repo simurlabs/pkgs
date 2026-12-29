@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# A published file name never gets new bytes: a recipe that changed since
+# BASE must carry a higher version (pkgver, or pkgrel for the same pkgver).
+#
+#   bin/check-bump BASE_REF
+#
+# Uses pacman's vercmp when it is there (CI runs this in Arch), else
+# sort -V, which agrees for the versions recipes here use.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($# == 1)) || die "usage: bin/check-bump BASE_REF"
+# Everything is compared with the point this branch left BASE_REF, so a
+# change made on BASE_REF since is never taken for this branch's.
+base=$(git -C "$PKGS_ROOT" merge-base "$1" HEAD) || die "cannot compare with $1"
+newer() { # is $1 > $2 ?
+    if command -v vercmp >/dev/null; then
+        (($(vercmp "$1" "$2") > 0))
+    else
+        [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1) == "$1" ]]
+    fi
+}
+
+errors=0
+diff=$(git -C "$PKGS_ROOT" diff --name-only "$base"...HEAD -- pkgbuilds/) ||
+    die "cannot compare with $base"
+mapfile -t changed < <(cut -d/ -f2 <<<"$diff" | sed '/^$/d' | sort -u)
+# A snapshot move rebuilds every recipe (bin/changed) on other packages, so
+# each one's bytes may change: every recipe that was there must carry a
+# higher version too, or Publish would refuse its file name.
+# Read the way the build reads it: data/build.conf is bash, sourced.
+snapshot_of() {
+    local conf
+    conf=$(git -C "$PKGS_ROOT" show "$1:data/build.conf" 2>/dev/null) || return 0
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    env -i bash -c 'eval "$(cat)" >/dev/null 2>&1; printf "%s" "${SNAPSHOT-}"' <<<"$conf"
+}
+was_snap=$(snapshot_of "$base") now_snap=$(snapshot_of HEAD)
+if [[ -n $was_snap && $was_snap != "$now_snap" ]]; then
+    printf 'snapshot moved %s -> %s: every recipe needs a bump\n' "$was_snap" "$now_snap"
+    mapfile -t changed < <(list_recipes)
+fi
+for name in "${changed[@]}"; do
+    [[ -f $PKGS_ROOT/pkgbuilds/$name/PKGBUILD ]] || continue # removed
+    git -C "$PKGS_ROOT" cat-file -e "$base:pkgbuilds/$name/PKGBUILD" 2>/dev/null || {
+        printf 'new %s\n' "$name"
+        continue
+    }
+    # Only meta.json changed: the package bytes do not change (unless the
+    # snapshot moved under it).
+    if [[ -n $was_snap && $was_snap != "$now_snap" ]] ||
+        ! git -C "$PKGS_ROOT" diff --quiet "$base"...HEAD -- "pkgbuilds/$name" ':!pkgbuilds/*/meta.json'; then
+        old=$(mktemp -d)
+        git -C "$PKGS_ROOT" archive "$base" "pkgbuilds/$name" | tar -x -C "$old"
+        was=$(recipe_version "$(recipe_json "$old/pkgbuilds/$name")")
+        now=$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$name")")
+        rm -rf "$old"
+        if newer "$now" "$was"; then
+            printf 'bumped %s %s -> %s\n' "$name" "$was" "$now"
+        else
+            if [[ -n $was_snap && $was_snap != "$now_snap" ]]; then
+                printf 'FAIL %s: the snapshot moved but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            else
+                printf 'FAIL %s: recipe changed but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            fi
+            errors=$((errors + 1))
+        fi
+    fi
+done
+((errors == 0)) || exit 1

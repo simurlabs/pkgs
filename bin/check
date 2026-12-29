@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# Check recipes before anything is built: layout, metadata, the licence
+# gate, pinned sources, vendored PGP keys and package ownership.
+#
+#   bin/check            every recipe
+#   bin/check NAME...    only these (ownership is still checked against all)
+#
+# Prints one line per problem and exits 1 if there is any. Needs bash, jq,
+# and gpg for the key check.
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+errors=0
+fail() {
+    printf 'FAIL %s: %s\n' "$1" "$2"
+    errors=$((errors + 1))
+}
+
+mapfile -t allowed < <(grep -Ev '^\s*(#|$)' "$PKGS_TOOLS/data/licenses.txt")
+mapfile -t reserved < <(grep -Ev '^\s*(#|$)' "$PKGS_TOOLS/data/reserved.txt")
+
+in_list() {
+    local needle=$1 x
+    shift
+    for x in "$@"; do [[ $x == "$needle" ]] && return 0; done
+    return 1
+}
+
+# A dependency string without its version constraint.
+bare() {
+    local s=${1%%[<>=]*}
+    printf '%s' "${s%%:*}"
+}
+
+check_meta() {
+    local name=$1 meta=$2 json=$3
+    jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || {
+        fail "$name" "meta.json is not a JSON object"
+        return
+    }
+    local lic red evid
+    lic=$(jq -r '.license // ""' "$meta")
+    red=$(jq -r 'if .redistributable == true then "yes" else "no" end' "$meta")
+    evid=$(jq -r '.license_evidence // ""' "$meta")
+
+    # The licence gate.
+    if [[ -z $lic ]]; then
+        fail "$name" "meta.json has no \"license\" (an SPDX identifier)"
+    elif ! in_list "$lic" "${allowed[@]}"; then
+        fail "$name" "licence '$lic' is not in data/licenses.txt: not redistributable here; use the OS's vendor lane"
+    fi
+    [[ $red == yes ]] || fail "$name" "meta.json must say \"redistributable\": true; a package that may not be redistributed belongs to the OS's vendor lane"
+    [[ $evid =~ ^https:// ]] || fail "$name" "meta.json needs \"license_evidence\": an https link to the upstream licence text"
+    if [[ -n $lic ]] && ! jq -e --arg l "$lic" '.license | index($l)' <<<"$json" >/dev/null; then
+        fail "$name" "the PKGBUILD's license=() does not name '$lic' from meta.json"
+    fi
+
+    # Upstream watch.
+    local type re age
+    type=$(jq -r '.upstream.type // ""' "$meta")
+    case $type in
+        github-release | git-tag)
+            re=$(jq -r '.upstream.version_regex // ""' "$meta")
+            [[ $re == ^*\$ ]] || fail "$name" "upstream.version_regex must match the whole tag: start with ^ and end with \$"
+            [[ $re == *"("*")"* ]] || fail "$name" "upstream.version_regex needs one group that captures the version"
+            jq -n --arg re "$re" '"" | test($re)' >/dev/null 2>&1 ||
+                fail "$name" "upstream.version_regex does not compile (jq regex)"
+            if [[ $type == github-release ]]; then
+                jq -e '.upstream.repo | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")' "$meta" >/dev/null 2>&1 ||
+                    fail "$name" "upstream.repo must be OWNER/NAME on GitHub"
+            else
+                jq -e '.upstream.url | test("^https://")' "$meta" >/dev/null 2>&1 ||
+                    fail "$name" "upstream.url must be an https git URL"
+            fi
+            age=$(jq -r '.upstream.min_release_age // "24h"' "$meta")
+            [[ $age =~ ^[0-9]+[hd]$ ]] || fail "$name" "upstream.min_release_age must look like 24h or 3d"
+            ;;
+        none)
+            jq -e '.upstream.reason | type == "string" and length > 0' "$meta" >/dev/null 2>&1 ||
+                fail "$name" "upstream.type none needs upstream.reason (why it is not watched)"
+            ;;
+        *) fail "$name" "upstream.type must be github-release, git-tag or none" ;;
+    esac
+    jq -e '(.release_ring // "normal") | IN("normal", "fast")' "$meta" >/dev/null ||
+        fail "$name" "release_ring must be normal or fast"
+    jq -e '(.auto_merge // false) | type == "boolean"' "$meta" >/dev/null ||
+        fail "$name" "auto_merge must be true or false"
+    jq -e '(.reproducible // false) | type == "boolean"' "$meta" >/dev/null ||
+        fail "$name" "reproducible must be true or false"
+    jq -e '(.bundled_libraries // false) | type == "boolean"' "$meta" >/dev/null ||
+        fail "$name" "bundled_libraries must be true or false"
+    jq -e '(.rebuild_on // []) | type == "array" and all(type == "string")' "$meta" >/dev/null ||
+        fail "$name" "rebuild_on must be a list of package names"
+}
+
+check_sources() {
+    local name=$1 dir=$2 json=$3 suffix src sums i n url frag kind
+    for suffix in "" _x86_64 _aarch64; do
+        mapfile -t src < <(jq -r --arg k "source$suffix" '.[$k][]' <<<"$json")
+        n=${#src[@]}
+        ((n)) || continue
+        if jq -e --arg s "$suffix" '(.["md5sums"+$s] | length) > 0 or (.["sha1sums"+$s] | length) > 0' <<<"$json" >/dev/null; then
+            fail "$name" "md5sums/sha1sums are too weak; use sha256sums, sha512sums or b2sums"
+        fi
+        kind=""
+        for k in sha256sums sha512sums b2sums; do
+            if jq -e --arg k "$k$suffix" '(.[$k] | length) > 0' <<<"$json" >/dev/null; then kind=$k$suffix; break; fi
+        done
+        if [[ -z $kind ]]; then
+            fail "$name" "source$suffix has no sha256sums$suffix (or sha512sums/b2sums)"
+            continue
+        fi
+        mapfile -t sums < <(jq -r --arg k "$kind" '.[$k][]' <<<"$json")
+        ((${#sums[@]} == n)) || {
+            fail "$name" "$kind has ${#sums[@]} entries for $n sources"
+            continue
+        }
+        for ((i = 0; i < n; i++)); do
+            url=${src[i]#*::}
+            frag=""
+            [[ $url == *#* ]] && frag=${url#*#}
+            case $url in
+                git+https://*)
+                    if [[ $frag =~ ^commit=[0-9a-f]{40}$ ]]; then
+                        :
+                    elif [[ $frag =~ ^tag=.+ ]]; then
+                        [[ ${sums[i]} != SKIP ]] || fail "$name" "git source pinned by tag needs a checksum (tags can move): ${src[i]}"
+                    else
+                        fail "$name" "git source must be pinned with #commit=<40 hex> or #tag=: ${src[i]}"
+                    fi
+                    ;;
+                git+* | svn+* | hg+* | bzr+* | fossil+*)
+                    fail "$name" "VCS sources must use git+https: ${src[i]}"
+                    ;;
+                https://*)
+                    [[ ${sums[i]} != SKIP ]] || fail "$name" "download without a checksum: ${src[i]}"
+                    if [[ $url =~ /(latest|nightly)(/|$) || $url =~ /refs/heads/ || $url =~ /archive/(main|master)\. ]]; then
+                        fail "$name" "source follows a moving name, not a release: ${src[i]}"
+                    fi
+                    ;;
+                *://*)
+                    fail "$name" "source must be https: ${src[i]}"
+                    ;;
+                *)
+                    # bin/build copies only the recipe directory, and makepkg finds a local source by its name at the recipe
+                    # root: a bare name or ./name, and it must resolve inside
+                    # the recipe directory (symlinks followed).
+                    if [[ $(realpath -m -- "$dir/$url") != "$(realpath -- "$dir")"/* ]]; then
+                        fail "$name" "local source $url is outside the recipe directory"
+                        continue
+                    fi
+                    if [[ ${url#./} == */* ]]; then
+                        fail "$name" "local source $url must sit at the recipe root (makepkg looks it up by name there)"
+                        continue
+                    fi
+                    [[ -f $dir/$url ]] || fail "$name" "local source $url is not in the recipe directory"
+                    [[ ${sums[i]} != SKIP ]] || fail "$name" "local source without a checksum: $url"
+                    ;;
+            esac
+        done
+    done
+}
+
+check_keys() {
+    local name=$1 json=$2 fpr
+    while read -r fpr; do
+        [[ -n $fpr ]] || continue
+        if [[ ! $fpr =~ ^[0-9A-F]{40}$ ]]; then
+            fail "$name" "validpgpkeys entry '$fpr' must be a full 40-character upper-case fingerprint"
+            continue
+        fi
+        local f=$PKGS_ROOT/keys/pgp/$fpr.asc
+        if [[ ! -f $f ]]; then
+            fail "$name" "key $fpr is not vendored in keys/pgp/$fpr.asc (builds never use a keyserver)"
+        elif command -v gpg >/dev/null; then
+            gpg --batch --with-colons --show-keys "$f" 2>/dev/null | grep -q "^fpr:::::::::$fpr:" ||
+                fail "$name" "keys/pgp/$fpr.asc does not hold the key $fpr"
+        fi
+    done < <(jq -r '.validpgpkeys[]' <<<"$json")
+}
+
+# Collect every recipe's JSON once: ownership is checked across all.
+declare -A J=()
+mapfile -t all < <(list_recipes)
+for name in "${all[@]}"; do
+    if json=$(recipe_json "$PKGS_ROOT/pkgbuilds/$name" 2>/dev/null) && [[ -n $json ]]; then
+        J[$name]=$json
+    else
+        fail "$name" "PKGBUILD could not be read (bash error while sourcing it)"
+    fi
+done
+
+targets=("$@")
+((${#targets[@]})) || targets=("${all[@]}")
+
+for name in "${targets[@]}"; do
+    dir=$PKGS_ROOT/pkgbuilds/$name
+    [[ -d $dir ]] || {
+        fail "$name" "no such recipe directory pkgbuilds/$name"
+        continue
+    }
+    [[ -n ${J[$name]-} ]] || continue
+    json=${J[$name]}
+
+    # One package, one directory, named the same.
+    mapfile -t names < <(jq -r '.pkgname[]' <<<"$json")
+    if ((${#names[@]} != 1)); then
+        fail "$name" "one recipe builds one package (pkgname has ${#names[@]} names)"
+    elif [[ ${names[0]} != "$name" ]]; then
+        fail "$name" "pkgname '${names[0]}' must equal its directory name"
+    fi
+    [[ -f $dir/meta.json ]] || fail "$name" "no meta.json"
+    [[ -f $dir/meta.json ]] && check_meta "$name" "$dir/meta.json" "$json"
+    jq -e '.pkgver != "" and .pkgrel != ""' <<<"$json" >/dev/null || fail "$name" "pkgver and pkgrel must be set"
+
+    # Architectures this repository builds today.
+    while read -r a; do
+        case $a in
+            x86_64 | any) ;;
+            aarch64) fail "$name" "aarch64 builds are not wired yet (docs/recipes.md, Architectures)" ;;
+            *) fail "$name" "unknown architecture '$a'" ;;
+        esac
+    done < <(jq -r '.arch[]' <<<"$json")
+    jq -e '.arch | length > 0' <<<"$json" >/dev/null || fail "$name" "arch=() is empty"
+
+    check_sources "$name" "$dir" "$json"
+    check_keys "$name" "$json"
+
+    # Ownership: nothing may take, provide or replace a reserved name.
+    # The arch-specific claims (provides_x86_64=...) count like the plain ones.
+    for field in pkgname provides replaces provides_x86_64 replaces_x86_64 provides_aarch64 replaces_aarch64; do
+        while read -r dep; do
+            [[ -n $dep ]] || continue
+            b=$(bare "$dep")
+            in_list "$b" "${reserved[@]}" &&
+                fail "$name" "$field names '$b', which belongs to the OS (data/reserved.txt)"
+        done < <(jq -r --arg f "$field" '.[$f][]' <<<"$json")
+    done
+    # ...nor anything another recipe here already is or provides.
+    for other in "${all[@]}"; do
+        [[ $other != "$name" && -n ${J[$other]-} ]] || continue
+        while read -r dep; do
+            [[ -n $dep ]] || continue
+            b=$(bare "$dep")
+            if jq -e --arg b "$b" '[.pkgname[], ((.provides[], .replaces[], .provides_x86_64[], .replaces_x86_64[], .provides_aarch64[], .replaces_aarch64[]) | sub("[<>=:].*$"; ""))] | index($b)' <<<"${J[$other]}" >/dev/null; then
+                fail "$name" "'$b' is already built, provided or replaced by pkgbuilds/$other"
+            fi
+        done < <(jq -r '.pkgname[], .provides[], .replaces[], .provides_x86_64[], .replaces_x86_64[], .provides_aarch64[], .replaces_aarch64[]' <<<"$json")
+    done
+done
+
+# Every vendored key is used by some recipe.
+for f in "$PKGS_ROOT"/keys/pgp/*.asc; do
+    fpr=${f##*/}
+    fpr=${fpr%.asc}
+    used=no
+    for name in "${all[@]}"; do
+        [[ -n ${J[$name]-} ]] || continue
+        jq -e --arg f "$fpr" '.validpgpkeys | index($f)' <<<"${J[$name]}" >/dev/null && used=yes && break
+    done
+    [[ $used == yes ]] || fail "keys" "keys/pgp/$fpr.asc is not named by any recipe's validpgpkeys"
+done
+
+if ((errors)); then
+    printf '%d problem(s)\n' "$errors"
+    exit 1
+fi
+printf 'ok: %d recipe(s) checked\n' "${#targets[@]}"

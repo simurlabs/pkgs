@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # Markdown backticks, not expansions
+# Compare two builds of the same recipe. Prints a Markdown report and exits
+# 0 when every package file is byte-for-byte the same, 1 when not.
+#
+#   bin/repro-compare DIR_A DIR_B
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($# == 2)) || die "usage: bin/repro-compare DIR_A DIR_B"
+a=$1 b=$2
+same=yes
+printf '## Reproducibility\n\n'
+for pa in "$a"/*.pkg.tar.zst; do
+    f=${pa##*/}
+    pb=$b/$f
+    if [[ ! -f $pb ]]; then
+        printf -- '- `%s`: the second build made no such file\n' "$f"
+        same=no
+        continue
+    fi
+    ha=$(sha256sum "$pa" | cut -d' ' -f1)
+    hb=$(sha256sum "$pb" | cut -d' ' -f1)
+    if [[ $ha == "$hb" ]]; then
+        printf -- '- `%s`: reproducible (sha256 %s)\n' "$f" "$ha"
+        continue
+    fi
+    same=no
+    printf -- '- `%s`: **differs** (%s vs %s)\n' "$f" "${ha:0:16}" "${hb:0:16}"
+    # Which members differ: compare each member's content hash.
+    ta=$(mktemp -d) tb=$(mktemp -d)
+    bsdtar -xpf "$pa" -C "$ta" 2>/dev/null || true
+    bsdtar -xpf "$pb" -C "$tb" 2>/dev/null || true
+    (cd "$ta" && find . -type f -print0 | sort -z | xargs -0r sha256sum) >"$ta.sums"
+    diffs=$(cd "$tb" && { sha256sum -c --quiet "$ta.sums" 2>/dev/null || true; } | sed -n 's/: FAILED.*$//p' | head -n 20)
+    [[ -n $diffs ]] && printf '  - differing files (first 20):\n%s\n' "$(sed 's/^/    - `/; s/$/`/' <<<"$diffs")"
+    rm -rf "$ta" "$tb" "$ta.sums"
+done
+for pb in "$b"/*.pkg.tar.zst; do
+    [[ -f $a/${pb##*/} ]] && continue
+    printf -- '- `%s`: only the second build made this file\n' "${pb##*/}"
+    same=no
+done
+printf '\n'
+[[ $same == yes ]]

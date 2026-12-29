@@ -1,0 +1,108 @@
+name: Upstream
+
+# Once a day: for every recipe whose upstream has a newer release (whole
+# tag matched, at least min_release_age old), open one pull request that
+# moves its pin. Build and Test then run on it like on any other change.
+# A recipe with "auto_merge": true gets auto-merge (merge commit) turned on,
+# so it lands once every required check passes.
+#
+# Pull requests opened with the default token start no workflows (a GitHub
+# rule). With the optional secret PKGS_BOT_TOKEN (a GitHub App or
+# fine-grained token: contents and pull requests read/write on this
+# repository) they do; docs/publishing.md.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    name: Watch upstream releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq pacman-contrib github-cli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # No token in .git/config, where the bump user could read it; the
+          # push below carries it in a header for that one command.
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: One pull request per package
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
+        run: |
+          set -u
+          # The push's credential, for its header only (never in .git/config).
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          useradd -m bump
+          git config --global user.name "Simurvan upstream watcher"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Every recipe is checked; one that cannot be read fails the run
+          # at the end, after the others got their pull requests.
+          status=0
+          bin/upstream check >updates.txt || status=1
+          while read -r name old new; do
+            [ -n "$name" ] || continue
+            branch="upstream/$name-$new"
+            open=$(gh pr list --head "$branch" --state open --json number -q 'length') || { status=1; continue; }
+            if [ "$open" != 0 ]; then
+              echo "$branch already has an open pull request"; continue
+            fi
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+              # Pushed by a run that stopped before its pull request.
+              if ! { git fetch -q origin "$branch" && git checkout -q -B "$branch" FETCH_HEAD; }; then
+                status=1; continue
+              fi
+            else
+              git checkout -q -B "$branch" origin/main
+              # The unprivileged bump owns the recipe only while it runs:
+              # it goes back to root however the bump ends.
+              chown -R bump: "pkgbuilds/$name"
+              bumped=0
+              # A clean environment: no token reaches the recipe's code
+              # (updpkgsums sources its PKGBUILD).
+              runuser -u bump -- env -i PATH="$PATH" HOME=/home/bump LANG=C.UTF-8 \
+                bin/upstream bump "$name" "$new" || bumped=$?
+              # Nothing the bump started outlives it (the push below holds
+              # the token in this shell's environment only).
+              pkill -KILL -u bump || true
+              chown -R root: "pkgbuilds/$name"
+              if [ "$bumped" != 0 ]; then
+                echo "::error::bump of $name to $new failed"
+                git checkout -q -f origin/main && git clean -qfd "pkgbuilds/$name"
+                status=1
+                continue
+              fi
+              # The bump moves the pin and its checksums: the PKGBUILD alone
+              # (never the sources updpkgsums downloaded, nor anything else
+              # the bump user could write).
+              git add "pkgbuilds/$name/PKGBUILD"
+              # The credential goes in the push's environment, not its
+              # command line, where other processes could read it.
+              if ! { git commit -qm "$name: $old -> $new" &&
+                GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+                  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push -q origin "$branch"; }; then
+                status=1; git checkout -q -f origin/main; continue
+              fi
+            fi
+            if gh pr create --base main --head "$branch" --title "$name: $old -> $new" \
+              --body "Upstream released $new (whole tag matched, older than min_release_age). Checksums updated by updpkgsums; Build and Test check the rest."; then
+              # The opt-in as main has it, not as the bump left the tree.
+              if git show "origin/main:pkgbuilds/$name/meta.json" | jq -e '.auto_merge == true' >/dev/null; then
+                gh pr merge "$branch" --auto --merge || echo "::warning::auto-merge could not be turned on for $branch"
+              fi
+            else
+              status=1
+            fi
+            git checkout -q -f origin/main && git clean -qfd "pkgbuilds/$name"
+          done <updates.txt
+          exit "$status"

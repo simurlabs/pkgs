@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Download the files testing holds for the named packages, with their
+# signatures, for promotion to stable, and record them in DIR/NAME.sha256
+# before anything runs them: the publish job publishes exactly that set
+# (bin/promote-verify). Prints each downloaded package path. The
+# publish job checks each file against its testing signature (it holds the
+# key); this runs in the job that holds none.
+#
+#   bin/promote-fetch DIR NAME...
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+# shellcheck source=data/publish.conf
+source "$PKGS_TOOLS/data/publish.conf"
+
+(($# >= 2)) || die "usage: bin/promote-fetch DIR NAME..."
+dir=$1
+shift
+mkdir -p "$dir"
+tag=${RELEASE_PREFIX}testing
+# The database is read from outside DIR: DIR holds only what is promoted.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$REPO_NAME.db.tar.gz" --clobber
+for name in "$@"; do
+    f=$(tar -xzOf "$work/$REPO_NAME.db.tar.gz" --wildcards "$name-*/desc" 2>/dev/null |
+        awk -v n="$name" '/^%FILENAME%$/ {getline; f=$0} /^%NAME%$/ {getline; if ($0 == n) print f}' | head -n1)
+    [[ -n $f ]] || die "testing has no package $name"
+    gh release download "$tag" -R "$GITHUB_REPO" -D "$dir" -p "$f" -p "$f.sig" --clobber
+    (cd "$dir" && sha256sum -- "$f" "$f.sig" >"$name.sha256")
+    printf '%s\n' "$dir/$f"
+done

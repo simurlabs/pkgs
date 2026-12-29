@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Build one recipe into unsigned packages, in a clean Arch container on the
+# snapshot day.
+#
+#   bin/build [--twice] [--out DIR] NAME
+#
+# --twice  build a second time from scratch and compare the two results
+#          (reproducibility report; a failure only when meta.json says
+#          "reproducible": true)
+# --out    where packages and reports go (default: out/)
+#
+# Outside a container this starts one with docker (or podman) from
+# data/build.conf's IMAGE and runs itself inside it. Inside (CI's
+# container, or the one started here) it must run as root.
+#
+# Output, per package file P:
+#   P                     the package (still unsigned)
+#   P.BUILDINFO           the build environment makepkg recorded
+#   P.spdx.json           SPDX 2.3 SBOM: the package, its pinned sources
+#                         and the packages it was built with
+#   NAME.repro.md         with --twice: the comparison
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+twice=no
+out=$PKGS_ROOT/out
+while (($#)); do
+    case $1 in
+        --twice) twice=yes ;;
+        --out) out=$2; shift ;;
+        -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
+        -*) die "unknown option $1" ;;
+        *) break ;;
+    esac
+    shift
+done
+(($# == 1)) || die "usage: bin/build [--twice] [--out DIR] NAME"
+name=$1
+dir=$PKGS_ROOT/pkgbuilds/$name
+[[ -f $dir/PKGBUILD ]] || die "no recipe pkgbuilds/$name"
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+if ! in_arch_container; then
+    engine=$(command -v docker || command -v podman) || die "needs docker or podman outside an Arch container"
+    args=()
+    [[ $twice == yes ]] && args+=(--twice)
+    exec "$engine" run --rm -v "$PKGS_ROOT:/src:ro" -v "$out:/out" "$IMAGE" \
+        /src/bin/build "${args[@]}" --out /out "$name"
+fi
+
+# --- inside the container -------------------------------------------------
+use_snapshot
+pacman_install base-devel git jq
+"$PKGS_TOOLS/bin/check" "$name"
+json=$(recipe_json "$dir")
+id builder >/dev/null 2>&1 || useradd -m builder
+# The upstream keys a recipe names, from keys/pgp only (never a keyserver),
+# into the keyring makepkg checks signatures with.
+while read -r fpr; do
+    [[ -n $fpr ]] || continue
+    runuser -u builder -- gpg --batch --quiet --import <"$PKGS_ROOT/keys/pgp/$fpr.asc"
+done < <(recipe_json "$dir" | jq -r '.validpgpkeys[]')
+
+# Build dependencies, from the snapshot.
+mapfile -t deps < <(jq -r '.depends[], .makedepends[], .checkdepends[],
+    .depends_x86_64[], .makedepends_x86_64[], .checkdepends_x86_64[]' <<<"$json")
+((${#deps[@]} == 0)) || pacman_install --asdeps "${deps[@]}"
+
+# Nothing from makepkg's defaults that changes per machine: no debug
+# packages, our packager name.
+mkdir -p /etc/makepkg.conf.d
+cat >/etc/makepkg.conf.d/simurvan.conf <<CONF
+PACKAGER="$PACKAGER"
+OPTIONS=(strip docs !libtool !staticlibs emptydirs zipman purge !debug lto)
+PKGEXT='.pkg.tar.zst'
+CONF
+
+# One time for every build of this recipe: the last commit that changed
+# what it builds. meta.json is left out (a metadata edit needs no version
+# bump, so it must not change the package's bytes either; bin/check-bump).
+if [[ -z ${SOURCE_DATE_EPOCH-} ]]; then
+    git config --global --add safe.directory "$PKGS_ROOT" 2>/dev/null || true
+    SOURCE_DATE_EPOCH=$(git -C "$PKGS_ROOT" log -1 --format=%ct -- "pkgbuilds/$name" ":!pkgbuilds/$name/meta.json" 2>/dev/null || true)
+    [[ -n $SOURCE_DATE_EPOCH ]] || SOURCE_DATE_EPOCH=$(stat -c %Y "$dir/PKGBUILD")
+fi
+export SOURCE_DATE_EPOCH
+
+srcdest=$(mktemp -d /tmp/srcdest.XXXX)
+chown builder: "$srcdest"
+
+# One build from an empty directory; prints the directory holding the
+# packages. Every build of a recipe uses the same paths (its .BUILDINFO
+# records them), so two builds can be compared byte for byte.
+build_once() {
+    local tag=$1 work=/tmp/build result
+    result=$(mktemp -d "/tmp/result-$tag.XXXX")
+    rm -rf "$work"
+    mkdir -p "$work"
+    cp -a "$dir" "$work/$name"
+    mkdir "$work/pkgdest"
+    chown -R builder: "$work"
+    (
+        cd "$work/$name"
+        runuser -u builder -- env SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            PKGDEST="$work/pkgdest" SRCDEST="$srcdest" BUILDDIR="$work/build" \
+            makepkg --cleanbuild --noconfirm --noprogressbar >&2
+    )
+    mv "$work/pkgdest"/* "$result/"
+    printf '%s\n' "$result"
+}
+
+first=$(build_once 1)
+pkgs=("$first"/*.pkg.tar.zst)
+((${#pkgs[@]})) || die "makepkg made no package"
+"$PKGS_TOOLS/bin/check-package" "${pkgs[@]}"
+
+license=$(jq -r '.license' "$dir/meta.json")
+for p in "${pkgs[@]}"; do
+    f=${p##*/}
+    cp "$p" "$out/$f"
+    bsdtar -xOf "$p" .BUILDINFO >"$out/$f.BUILDINFO"
+    "$PKGS_TOOLS/bin/sbom" --license "$license" "$p" "$dir" >"$out/$f.spdx.json"
+    note "built $f ($(du -h "$p" | cut -f1))"
+done
+
+if [[ $twice == yes ]]; then
+    second=$(build_once 2)
+    report=$out/$name.repro.md
+    if "$PKGS_TOOLS/bin/repro-compare" "$first" "$second" >"$report"; then
+        same=yes
+    else
+        same=no
+    fi
+    cat "$report" >&2
+    if [[ $same == no ]] && jq -e '.reproducible == true' "$dir/meta.json" >/dev/null; then
+        die "$name says \"reproducible\": true but the two builds differ"
+    fi
+fi

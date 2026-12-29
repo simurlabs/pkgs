@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# ShellCheck every script and recipe, and actionlint every workflow (with
+# ShellCheck on their run: steps), using the tools bin/lint-tools fetched.
+#
+#   bin/lint DIR
+set -Eeuo pipefail
+shopt -s nullglob
+(($# == 1)) || { echo "usage: bin/lint DIR (from bin/lint-tools)" >&2; exit 2; }
+tools=$(cd "$1" && pwd)
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+scripts=(bin/* lib/*.sh tests/*.sh tests/stubs/*/*)
+recipes=(pkgbuilds/*/PKGBUILD data/templates/*.PKGBUILD)
+"$tools/shellcheck" -x -P SCRIPTDIR "${scripts[@]}"
+# Recipes: makepkg's own variables are set from outside the file.
+((${#recipes[@]} == 0)) || "$tools/shellcheck" -s bash -e SC2034,SC2154,SC2164 "${recipes[@]}"
+"$tools/actionlint" -shellcheck "$tools/shellcheck"
+echo "lint: ${#scripts[@]} scripts, ${#recipes[@]} recipes, workflows: clean"
