@@ -144,9 +144,17 @@ logged() {
 }
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 relog=0
-# A package the database already names whose log line never went up (an
-# earlier publish stopped before the log) gets it now, from the database's
-# own file name and checksum, whatever this publish carries.
+for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
+    sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
+    logged "$f" "$sum" && continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
+    relog=$((relog + 1))
+done
+# Then a package the database already names whose log line never went up
+# (an earlier publish stopped before the log) gets it, from the database's
+# own file name and checksum, whatever this publish carries. This publish's
+# own files were logged first, with their source commit; only the rest are
+# marked repaired.
 while IFS=$'\t' read -r f sum; do
     [[ -n $f && -n $sum ]] || continue
     logged "$f" "$sum" && continue
@@ -157,12 +165,6 @@ done < <(
     tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc' 2>/dev/null |
         awk '/^%FILENAME%$/ {getline; f=$0} /^%SHA256SUM%$/ {getline; print f "\t" $0}'
 )
-for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
-    sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
-    logged "$f" "$sum" && continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
-    relog=$((relog + 1))
-done
 for f in "${named[@]}"; do note "$f is already published with these bytes; skipped"; done
 if ((${#new[@]} + ${#resume[@]} == 0)); then
     ((relog)) || { note "nothing new for $channel"; exit 0; }
