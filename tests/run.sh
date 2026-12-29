@@ -527,7 +527,7 @@ printf '%%NAME%%\nbeta\n\n%%VERSION%%\n1.0-1\n' >"$up6/db/beta-1.0-1/desc"
 got=$(cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished channel.db.tar.gz HEAD | jq -r '[.[].name] | join(" ")' || true)
 unit "changed: --unpublished adds every recipe whose version the channel lacks" "beta gamma" "$got"
 got=$(cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished missing.db.tar.gz HEAD | jq -r '[.[].name] | join(" ")' || true)
-unit "changed: --unpublished without a channel database plans only the push's changes" "" "$got"
+unit "changed: --unpublished with no channel database plans every recipe (the channel lacks them all)" "beta gamma hello" "$got"
 if command -v bsdtar >/dev/null; then
     # A package not above the channel is skipped, not the whole batch.
     rel=$pw/batch
@@ -567,6 +567,31 @@ printf '#!/bin/sh\nfor a; do f=$a; done\ncase "$*" in\n  -rW*liblazy*) echo "000
 # shellcheck disable=SC2016  # expanded by the inner shell
 got=$(env PATH="$rs2:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" "$lsample2" | xargs)
 unit "ldd -r: a lazy library's data relocation is fatal, its PLT call is not" "missing_data" "$got"
+
+# Review round 7 (Greptile on #1 and #2): the plan never silently skips the
+# catch-up. Publishing off: the push's own changes (nothing to catch up).
+# Publishing on: the channel database is read, an absent channel (404)
+# means every recipe, and any other download failure fails the plan.
+bw=$tmp/build-plan && mkdir -p "$bw/stub" "$bw/repo/bin" "$bw/repo/data"
+printf 'REPO_NAME=simurvan-pkgs\nGITHUB_REPO=simurlabs/pkgs\nRELEASE_PREFIX=pkgs-\n' >"$bw/repo/data/publish.conf"
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
+printf '#!/bin/sh\necho "changed $*" >>"$STUBLOG"\necho "[]"\n' >"$bw/repo/bin/changed"
+printf '#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; *) shift;; esac; done\ncase "$CURL_CODE" in 200) echo db >"$out";; esac\nprintf %%s "$CURL_CODE"\n[ "$CURL_CODE" = 000 ] && exit 6\nexit 0\n' >"$bw/stub/curl"
+}
+chmod +x "$bw/stub/curl" "$bw/repo/bin/changed"
+wf_step "$here/.github/workflows/build.yml" "What to build" >"$bw/step.sh"
+plan() { # PUBLISH_ENABLED CURL_CODE -> status and the bin/changed call
+    : >"$bw/log"
+    local st=0
+    (cd "$bw/repo" && env EVENT=push BEFORE=abc123 PUBLISH_ENABLED="$1" CURL_CODE="$2" STUBLOG="$bw/log" \
+        GITHUB_OUTPUT="$bw/out" PATH="$bw/stub:$PATH" bash -e "$bw/step.sh" >/dev/null 2>&1) || st=$?
+    printf '%s %s' "$st" "$(sed 's/ /_/g' "$bw/log" | xargs)"
+}
+unit "build plan: publishing off plans the push's own changes" "0 changed_abc123" "$(plan false 200)"
+unit "build plan: publishing on reads the channel database" "0 changed_--unpublished_channel.db.tar.gz_abc123" "$(plan true 200)"
+unit "build plan: no channel yet (404) plans every recipe" "0 changed_--unpublished_channel.db.tar.gz_abc123" "$(plan true 404)"
+unit "build plan: a failed download fails the plan" "1 " "$(plan true 503)"
 
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
