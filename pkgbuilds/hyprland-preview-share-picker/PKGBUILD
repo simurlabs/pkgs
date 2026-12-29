@@ -1,0 +1,88 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# hyprland-preview-share-picker: the screen-share picker with live previews
+# of windows and outputs that xdg-desktop-portal-hyprland can call. MIT.
+# Built from source.
+#
+# Pinned to a commit after v0.3.1: upstream's own fixes since that tag stop
+# it from crashing (aborting) when an output has no mode, no physical size
+# (virtual machines, some projectors) or cannot be built, and make output
+# selection use the right click setting. Our version says so:
+# 0.3.1.r9.g0ebcd56 (nine commits after the tag) sorts below the next
+# release. The watcher cannot move commit pins, so this recipe is not
+# watched (meta.json says why); the next release is taken by hand, back on
+# a tag pin.
+#
+# Both git sources are pinned by commit, the protocols submodule to the
+# commit the picker itself records. Crates come from Cargo.lock only
+# (cargo fetch --locked, then --frozen); build paths are remapped so the
+# binary does not depend on where it was built.
+
+pkgname=hyprland-preview-share-picker
+pkgver=0.3.1.r9.g0ebcd56
+pkgrel=1
+pkgdesc='Screen-share picker with window and output previews for Hyprland (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/WhySoBad/hyprland-preview-share-picker'
+license=(MIT)
+depends=(gcc-libs glibc gtk4 gtk4-layer-shell)
+makedepends=(cargo git)
+optdepends=('xdg-desktop-portal-hyprland: the portal that calls this picker'
+            'slurp: selecting a region to share')
+conflicts=(hyprland-preview-share-picker-git)
+options=(!lto !debug)
+_commit=0ebcd56f4ebc275585aa61199f71aa1b0d81ab51
+_protocols=3a5c2bda1c1a4e55cc1330c782547695a93f05b2
+source=("$pkgname::git+$url.git#commit=$_commit"
+        "hyprland-protocols::git+https://github.com/hyprwm/hyprland-protocols.git#commit=$_protocols")
+sha256sums=('SKIP'
+            'SKIP')
+
+_cargo_env() {
+    export CARGO_HOME="$srcdir/cargo-home" CARGO_TARGET_DIR="$srcdir/target"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=$CARGO_HOME=/cargo"
+}
+
+prepare() {
+    cd "$pkgname" || return
+    # The submodule comes from our pinned clone, never from the network.
+    git submodule init
+    git config submodule.lib/hyprland-protocols.url "$srcdir/hyprland-protocols"
+    git -c protocol.file.allow=always submodule update
+    [[ $(git -C lib/hyprland-protocols rev-parse HEAD) == "$_protocols" ]] || {
+        echo "the picker records another hyprland-protocols commit; update _protocols" >&2
+        return 1
+    }
+    _cargo_env
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+    cd "$pkgname" || return
+    _cargo_env
+    cargo build --frozen --release
+    "$CARGO_TARGET_DIR/release/$pkgname" schema >schema.json
+}
+
+check() {
+    cd "$pkgname" || return
+    _cargo_env
+    # The version it reports is the commit this recipe pins (from git
+    # describe in upstream's build.rs).
+    local want=${pkgver%%.r*}-r${pkgver#*.r}
+    want=${want/.g/-g}
+    "$CARGO_TARGET_DIR/release/$pkgname" --version | grep -Fq " $want " || {
+        echo "the built picker does not report $want" >&2
+        return 1
+    }
+    grep -Fq 'json-schema.org/draft-07' schema.json || {
+        echo "the config schema was not written" >&2
+        return 1
+    }
+}
+
+package() {
+    cd "$pkgname" || return
+    install -Dm755 "$srcdir/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+    install -Dm644 schema.json "$pkgdir/usr/share/$pkgname/schema.json"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

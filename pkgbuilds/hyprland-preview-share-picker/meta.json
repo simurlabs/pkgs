@@ -1,0 +1,20 @@
+{
+  "license": "MIT",
+  "redistributable": true,
+  "license_evidence": "https://github.com/WhySoBad/hyprland-preview-share-picker/blob/0ebcd56f4ebc275585aa61199f71aa1b0d81ab51/LICENSE",
+  "upstream": {
+    "type": "none",
+    "reason": "pinned to an upstream commit after v0.3.1 for its crash fixes; bin/upstream bump only moves tag and tarball pins, so the move to the next release (back to a tag pin) is made by hand"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": [
+    "gtk4",
+    "gtk4-layer-shell"
+  ],
+  "reproducible": true,
+  "smoke": [
+    "hyprland-preview-share-picker",
+    "--version"
+  ]
+}
