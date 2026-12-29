@@ -12,7 +12,8 @@
 #   same bytes are skipped, different bytes stop the publish (bump pkgrel);
 # - a channel only moves forward: a version that is not above the one the
 #   channel has stops the publish;
-# - every publish appends one line to the channel's publish-log.tsv.
+# - every published file has one line in the channel's publish-log.tsv;
+#   a retry adds a line a stopped publish could not upload.
 set -Eeuo pipefail
 shopt -s inherit_errexit nullglob
 # shellcheck source=lib/common.sh
@@ -87,6 +88,7 @@ while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(published)
 
 new=()     # files to upload and add to the database
 resume=()  # files already uploaded by a publish that stopped before the database
+named=()   # files the database already names (the log may still lack them)
 for p in "$@"; do
     f=${p##*/}
     name=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgname = //p')
@@ -97,7 +99,8 @@ for p in "$@"; do
         cmp -s "$p" "$work/old/$f" ||
             die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
         if [[ ${have[$name]-} == "$ver" ]]; then
-            note "$f is already published with these bytes; skipped"
+            cp "$p" "$work/$f"
+            named+=("$f")
             continue
         fi
         # Uploaded, but the database never named it: finish that publish.
@@ -119,7 +122,28 @@ for p in "$@"; do
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
     new+=("$f")
 done
-((${#new[@]} + ${#resume[@]})) || { note "nothing new for $channel"; exit 0; }
+# Every file of this publish has its line in publish-log.tsv, once: the
+# log goes up last, so a publish that stopped before it is finished by the
+# next one, even when the database already names every file.
+logged() {
+    [[ -f $work/publish-log.tsv ]] &&
+        awk -F'\t' -v f="$1" -v s="$2" '$3 == f && $4 == s { x = 1 } END { exit !x }' "$work/publish-log.tsv"
+}
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+relog=0
+for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
+    sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
+    logged "$f" "$sum" && continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
+    relog=$((relog + 1))
+done
+for f in "${named[@]}"; do note "$f is already published with these bytes; skipped"; done
+if ((${#new[@]} + ${#resume[@]} == 0)); then
+    ((relog)) || { note "nothing new for $channel"; exit 0; }
+    gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/publish-log.tsv"
+    note "publish-log.tsv of $channel now names ${named[*]}"
+    exit 0
+fi
 
 (cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
 # The fixed names pacman reads (no symlinks in a release).
@@ -128,16 +152,13 @@ cp "$work/$db.tar.gz.sig" "$work/$db.sig"
 cp "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files"
 cp "$work/$REPO_NAME.files.tar.gz.sig" "$work/$REPO_NAME.files.sig"
 
-# Packages first (never replaced), then the databases that name them.
+# Packages first (never replaced), then the databases that name them,
+# then the log.
 for f in "${new[@]}"; do
     gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f" "$work/$f.sig"
 done
 for f in "${resume[@]}"; do
     has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"
-done
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-for f in "${new[@]}" "${resume[@]}"; do
-    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$(sha256sum "$work/$f" | cut -d' ' -f1)" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
 done
 gh release upload "$tag" -R "$GITHUB_REPO" --clobber \
     "$work/$db" "$work/$db.sig" "$work/$db.tar.gz" "$work/$db.tar.gz.sig" \
