@@ -1,0 +1,84 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Helium, the private Chromium-based browser built on ungoogled-chromium:
+# the upstream Linux release repackaged. GPL-3.0-only with Chromium's
+# BSD-3-Clause parts, which allow this.
+#
+# Trust chain: Helium signs the release tarball itself; its signing key
+# (from the release's own repository, pubkey.asc and README) is vendored in
+# keys/pgp, so makepkg verifies the tarball with no keyserver. Our
+# sha256sums pin it as well.
+#
+# Laid out as Helium's own packages lay it out: /opt/helium, its
+# helium-wrapper (which puts its bundled GL libraries on the path),
+# /usr/bin/helium, helium.desktop and the AppStream file. Left out: the
+# AppArmor profile written for other systems, and chromedriver (a testing
+# tool, not part of browsing). The release has no setuid sandbox to remove.
+#
+# Moving the pin: pkgver and the checksums together (the upstream watcher
+# does both).
+
+pkgname=helium-browser
+pkgver=0.23.4.1
+pkgrel=1
+pkgdesc='Private, fast Chromium-based web browser (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://helium.computer'
+license=(GPL-3.0-only BSD-3-Clause)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon mesa nss xdg-utils)
+optdepends=('libnotify: desktop notifications'
+            'pipewire: screen sharing on Wayland')
+provides=(helium)
+conflicts=(helium helium-browser-bin)
+options=(!strip !debug)
+_dir=helium-$pkgver-x86_64_linux
+source=("https://github.com/imputnet/helium-linux/releases/download/$pkgver/$_dir.tar.xz"
+        "https://github.com/imputnet/helium-linux/releases/download/$pkgver/$_dir.tar.xz.asc"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/imputnet/helium-linux/$pkgver/LICENSE"
+        "LICENSE.ungoogled_chromium-$pkgver::https://raw.githubusercontent.com/imputnet/helium-linux/$pkgver/LICENSE.ungoogled_chromium"
+        "net.imput.helium.metainfo-$pkgver.xml::https://raw.githubusercontent.com/imputnet/helium-linux/$pkgver/package/net.imput.helium.metainfo.xml"
+        helium.sh)
+noextract=("$_dir.tar.xz")
+sha256sums=('05ecfa04c5a3297046156afccb72c3962d2108fa46d9566399e03a763d3fd3fa'
+            '634dc7778c77a3f045908e5755e30fe7aaf3973f568173398c8c9965f3374ae5'
+            'a0279a9937ce228eb71ea2a0252d0830458708570fee3df516fa4bd4c8a134bc'
+            '9539b394e4179952698894bd62ef6566b6804ab0ff360dcf3a511cfaf7f78c4d'
+            '851847d44056ae45707ac6c8275294f84a82331b26dce9adf1140131457a1723'
+            'f460c0ce5ae2dba48e88451605d798043bc8189efe72f97bc24a3d518d61e6c6')
+validpgpkeys=(BE677C1989D35EAB2C5F26C9351601AD01D6378E)
+
+prepare() {
+    rm -rf "$_dir"
+    bsdtar --no-same-owner --no-same-permissions -xf "$_dir.tar.xz"
+    # Bug reports name where this build came from (the wrapper asks
+    # packagers to set it).
+    sed -i 's/^export CHROME_VERSION_EXTRA="custom"$/export CHROME_VERSION_EXTRA="simurvan"/' "$_dir/helium-wrapper"
+    grep -Fqx 'export CHROME_VERSION_EXTRA="simurvan"' "$_dir/helium-wrapper" || {
+        echo "helium-wrapper changed; review the packaging" >&2
+        return 1
+    }
+}
+
+check() {
+    local f
+    for f in helium helium-wrapper helium_crashpad_handler helium.desktop libEGL.so libGLESv2.so product_logo_256.png resources.pak; do
+        [[ -f $_dir/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/helium
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -a "$_dir"/. "$dest/"
+    rm -f "$dest/apparmor.cfg" "$dest/chromedriver" "$dest/helium.desktop"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$dest"
+    install -Dm755 helium.sh "$pkgdir/usr/bin/helium"
+    install -Dm644 "$_dir/helium.desktop" "$pkgdir/usr/share/applications/helium.desktop"
+    install -Dm644 "$_dir/product_logo_256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/helium.png"
+    install -Dm644 "net.imput.helium.metainfo-$pkgver.xml" "$pkgdir/usr/share/metainfo/net.imput.helium.metainfo.xml"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "LICENSE.ungoogled_chromium-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ungoogled_chromium"
+}
