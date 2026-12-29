@@ -1,0 +1,37 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# goose, an open-source AI agent for the terminal (goose). Apache-2.0.
+# Installed from upstream's release build for x86_64 glibc systems, pinned
+# by SHA-256 (the same digest GitHub records for the release asset). The
+# plain build is used; the Vulkan build only matters for running local
+# models inside goose itself, which Ollama and llama.cpp (in the Arch
+# snapshot) already do on the GPU.
+
+pkgname=goose-cli
+pkgver=1.64.0
+pkgrel=1
+pkgdesc='goose, an open-source AI agent for the terminal (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/aaif-goose/goose'
+license=(Apache-2.0)
+depends=(gcc-libs glibc)
+options=(!debug)
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/goose-x86_64-unknown-linux-gnu.tar.gz"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/aaif-goose/goose/v$pkgver/LICENSE")
+sha256sums=('a0a1f491f9adf74ed78ba81c0b75465aac3d7ff41dade4ff38c818336ad36b00'
+            '44459b86c2e96fdbfd8a6b5c33d30d4b04b5293fcb2ec96fe4dcc4e0f90b8962')
+
+check() {
+    [[ $(od -An -tx1 -N4 goose | tr -d ' \n') == 7f454c46 ]] || {
+        echo "goose is not an ELF binary" >&2
+        return 1
+    }
+    grep -aFq "$pkgver" goose || {
+        echo "goose does not carry version $pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    install -Dm755 goose "$pkgdir/usr/bin/goose"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
