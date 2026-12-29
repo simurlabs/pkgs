@@ -72,6 +72,9 @@ jobs:
               # (updpkgsums sources its PKGBUILD).
               runuser -u bump -- env -i PATH="$PATH" HOME=/home/bump LANG=C.UTF-8 \
                 bin/upstream bump "$name" "$new" || bumped=$?
+              # Nothing the bump started outlives it (the push below holds
+              # the token in this shell's environment only).
+              pkill -KILL -u bump || true
               chown -R root: "pkgbuilds/$name"
               if [ "$bumped" != 0 ]; then
                 echo "::error::bump of $name to $new failed"
@@ -79,20 +82,27 @@ jobs:
                 status=1
                 continue
               fi
-              git add "pkgbuilds/$name"
+              # The bump moves the pin and its checksums: the PKGBUILD alone
+              # (never the sources updpkgsums downloaded, nor anything else
+              # the bump user could write).
+              git add "pkgbuilds/$name/PKGBUILD"
+              # The credential goes in the push's environment, not its
+              # command line, where other processes could read it.
               if ! { git commit -qm "$name: $old -> $new" &&
-                git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push -q origin "$branch"; }; then
+                GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+                  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push -q origin "$branch"; }; then
                 status=1; git checkout -q -f origin/main; continue
               fi
             fi
             if gh pr create --base main --head "$branch" --title "$name: $old -> $new" \
               --body "Upstream released $new (whole tag matched, older than min_release_age). Checksums updated by updpkgsums; Build and Test check the rest."; then
-              if jq -e '.auto_merge == true' "pkgbuilds/$name/meta.json" >/dev/null; then
+              # The opt-in as main has it, not as the bump left the tree.
+              if git show "origin/main:pkgbuilds/$name/meta.json" | jq -e '.auto_merge == true' >/dev/null; then
                 gh pr merge "$branch" --auto --merge || echo "::warning::auto-merge could not be turned on for $branch"
               fi
             else
               status=1
             fi
-            git checkout -q -f origin/main
+            git checkout -q -f origin/main && git clean -qfd "pkgbuilds/$name"
           done <updates.txt
           exit "$status"

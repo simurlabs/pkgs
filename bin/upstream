@@ -27,12 +27,18 @@ newer() {
 # fetch. A commit's date says nothing about when it was tagged, and a
 # lightweight tag has no date of its own, so it is never proposed by the
 # watcher (fails here); move such a pin by hand.
+# Exit 2 when the tag could not be fetched: a failed read, which fails the
+# check, unlike a lightweight tag (exit 1), which is only skipped.
 tag_epoch() {
     local url=$1 tag=$2 tmp t=""
     tmp=$(mktemp -d)
     git -C "$tmp" init -q
-    if git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null &&
-        [[ $(git -C "$tmp" cat-file -t "refs/tags/$tag") == tag ]]; then
+    if ! git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
+        rm -rf "$tmp"
+        note "tag $tag could not be fetched from $url"
+        return 2
+    fi
+    if [[ $(git -C "$tmp" cat-file -t "refs/tags/$tag") == tag ]]; then
         t=$(git -C "$tmp" for-each-ref --format='%(taggerdate:unix)' "refs/tags/$tag")
     fi
     rm -rf "$tmp"
@@ -103,7 +109,10 @@ case $cmd in
                 newer "$v" "$current" || continue
                 [[ -z $best ]] || newer "$v" "$best" || continue
                 if [[ $published == - ]]; then
-                    published=$(tag_epoch "$(jq -r '.upstream.url' "$meta")" "$tag") || continue
+                    te=0
+                    published=$(tag_epoch "$(jq -r '.upstream.url' "$meta")" "$tag") || te=$?
+                    ((te != 2)) || status=1
+                    ((te == 0)) || continue
                 fi
                 ((now - published >= min)) || continue
                 best=$v

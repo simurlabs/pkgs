@@ -144,6 +144,11 @@ check_sources() {
                     fail "$name" "source must be https: ${src[i]}"
                     ;;
                 *)
+                    # bin/build copies only the recipe directory.
+                    if [[ $url == */* ]] || { [[ -e $dir/$url ]] && [[ $(realpath -- "$dir/$url") != "$(realpath -- "$dir")"/* ]]; }; then
+                        fail "$name" "local source $url is outside the recipe directory"
+                        continue
+                    fi
                     [[ -f $dir/$url ]] || fail "$name" "local source $url is not in the recipe directory"
                     [[ ${sums[i]} != SKIP ]] || fail "$name" "local source without a checksum: $url"
                     ;;
@@ -218,7 +223,8 @@ for name in "${targets[@]}"; do
     check_keys "$name" "$json"
 
     # Ownership: nothing may take, provide or replace a reserved name.
-    for field in pkgname provides replaces; do
+    # The arch-specific claims (provides_x86_64=...) count like the plain ones.
+    for field in pkgname provides replaces provides_x86_64 replaces_x86_64 provides_aarch64 replaces_aarch64; do
         while read -r dep; do
             [[ -n $dep ]] || continue
             b=$(bare "$dep")
@@ -232,10 +238,10 @@ for name in "${targets[@]}"; do
         while read -r dep; do
             [[ -n $dep ]] || continue
             b=$(bare "$dep")
-            if jq -e --arg b "$b" '[.pkgname[], ((.provides[], .replaces[]) | sub("[<>=:].*$"; ""))] | index($b)' <<<"${J[$other]}" >/dev/null; then
+            if jq -e --arg b "$b" '[.pkgname[], ((.provides[], .replaces[], .provides_x86_64[], .replaces_x86_64[], .provides_aarch64[], .replaces_aarch64[]) | sub("[<>=:].*$"; ""))] | index($b)' <<<"${J[$other]}" >/dev/null; then
                 fail "$name" "'$b' is already built, provided or replaced by pkgbuilds/$other"
             fi
-        done < <(jq -r '.pkgname[], .provides[], .replaces[]' <<<"$json")
+        done < <(jq -r '.pkgname[], .provides[], .replaces[], .provides_x86_64[], .replaces_x86_64[], .provides_aarch64[], .replaces_aarch64[]' <<<"$json")
     done
 done
 

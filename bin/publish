@@ -39,7 +39,13 @@ gh release view "$tag" -R "$GITHUB_REPO" >/dev/null 2>&1 ||
 listing=$(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].name') ||
     die "cannot list the assets of release $tag"
 mapfile -t assets <<<"$listing"
-has_asset() { printf '%s\n' "${assets[@]}" | grep -qxF "$1"; }
+# No pipe into grep -q: with pipefail, grep stopping early would fail the
+# listing side (SIGPIPE) on a long list, and an asset there would read as absent.
+has_asset() {
+    local a
+    for a in "${assets[@]}"; do [[ $a == "$1" ]] && return 0; done
+    return 1
+}
 # Two files with the same bytes, by checksum (the publish job has no diffutils).
 same_bytes() { [[ $(sha256sum <"$1") == "$(sha256sum <"$2")" ]]; }
 # What the channel already has must be read, or the new database would
@@ -138,6 +144,19 @@ logged() {
 }
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 relog=0
+# A package the database already names whose log line never went up (an
+# earlier publish stopped before the log) gets it now, from the database's
+# own file name and checksum, whatever this publish carries.
+while IFS=$'\t' read -r f sum; do
+    [[ -n $f && -n $sum ]] || continue
+    logged "$f" "$sum" && continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "repaired" >>"$work/publish-log.tsv"
+    relog=$((relog + 1))
+done < <(
+    [[ -f $work/$db.tar.gz ]] || exit 0
+    tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc' 2>/dev/null |
+        awk '/^%FILENAME%$/ {getline; f=$0} /^%SHA256SUM%$/ {getline; print f "\t" $0}'
+)
 for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
     sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
     logged "$f" "$sum" && continue
@@ -153,16 +172,24 @@ if ((${#new[@]} + ${#resume[@]} == 0)); then
 fi
 
 (cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
-# The fixed names pacman reads (no symlinks in a release).
-cp "$work/$db.tar.gz" "$work/$db"
-cp "$work/$db.tar.gz.sig" "$work/$db.sig"
-cp "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files"
-cp "$work/$REPO_NAME.files.tar.gz.sig" "$work/$REPO_NAME.files.sig"
+# The fixed names pacman reads (no symlinks in a release): repo-add made
+# them links to the archives, so each link goes before its copy.
+for alias in "$db" "$db.sig" "$REPO_NAME.files" "$REPO_NAME.files.sig"; do
+    case $alias in
+        *.sig) archive=${alias%.sig}.tar.gz.sig ;;
+        *) archive=$alias.tar.gz ;;
+    esac
+    rm -f -- "$work/$alias"
+    cp -- "$work/$archive" "$work/$alias"
+done
 
 # Packages first (never replaced), then the databases that name them,
 # then the log.
 for f in "${new[@]}"; do
-    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f" "$work/$f.sig"
+    # A signature left by an earlier try without its package is replaced;
+    # the package itself is never replaced.
+    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f"
+    gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/$f.sig"
 done
 for f in "${resume[@]}"; do
     has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"

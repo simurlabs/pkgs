@@ -61,3 +61,11 @@ x86_64 (and `any`, built on x86_64) today. aarch64 builds need an Arch
 Linux ARM build container on an ARM runner; until that lane exists,
 `bin/check` refuses `aarch64` so no recipe claims an architecture nothing
 builds.
+
+## Moving the build snapshot
+
+`data/build.conf`'s `SNAPSHOT` decides which Arch packages every recipe
+builds against, so moving it rebuilds every recipe and may change their
+bytes. A published file name never gets new bytes, so the pull request that
+moves `SNAPSHOT` bumps `pkgrel` in every recipe (or `pkgver`, for one that
+also updates); `bin/check-bump` refuses the move otherwise.
