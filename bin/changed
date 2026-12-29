@@ -11,7 +11,10 @@
 #                            whose version the channel database DB (a
 #                            NAME.db.tar.gz) does not hold: a main build
 #                            GitHub replaced while it waited is caught up.
-#                            No DB (no channel yet): BASE_REF alone.
+#                            No DB file means the channel holds nothing
+#                            yet, so every recipe is planned. (Build fails
+#                            the plan when the database cannot be read,
+#                            and calls this only while publishing is on.)
 set -Eeuo pipefail
 shopt -s inherit_errexit
 # shellcheck source=lib/common.sh
@@ -38,11 +41,9 @@ if [[ $1 == --unpublished ]]; then
     fi
     mapfile -t names < <(
         since
-        if [[ -f $db ]]; then
-            while read -r n; do
-                [[ ${have[$n]-} == "$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$n")")" ]] || printf '%s\n' "$n"
-            done < <(list_recipes)
-        fi
+        while read -r n; do
+            [[ ${have[$n]-} == "$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$n")")" ]] || printf '%s\n' "$n"
+        done < <(list_recipes)
     )
     mapfile -t names < <(printf '%s\n' "${names[@]}" | sed '/^$/d' | sort -u)
 elif [[ $1 == --all ]]; then
