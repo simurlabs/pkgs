@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Download the files testing holds for the named packages, for promotion
+# to stable. Prints each downloaded path. The files are checked against
+# their testing signatures before they go anywhere.
+#
+#   bin/promote-fetch DIR NAME...
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+# shellcheck source=data/publish.conf
+source "$PKGS_TOOLS/data/publish.conf"
+
+(($# >= 2)) || die "usage: bin/promote-fetch DIR NAME..."
+dir=$1
+shift
+mkdir -p "$dir"
+tag=${RELEASE_PREFIX}testing
+gh release download "$tag" -R "$GITHUB_REPO" -D "$dir" -p "$REPO_NAME.db.tar.gz" --clobber
+for name in "$@"; do
+    f=$(tar -xzOf "$dir/$REPO_NAME.db.tar.gz" --wildcards "$name-*/desc" 2>/dev/null |
+        awk -v n="$name" '/^%FILENAME%$/ {getline; f=$0} /^%NAME%$/ {getline; if ($0 == n) print f}' | head -n1)
+    [[ -n $f ]] || die "testing has no package $name"
+    gh release download "$tag" -R "$GITHUB_REPO" -D "$dir" -p "$f" -p "$f.sig" --clobber
+    gpg --batch --verify "$dir/$f.sig" "$dir/$f" 2>/dev/null || die "$f does not verify against its testing signature"
+    printf '%s\n' "$dir/$f"
+done

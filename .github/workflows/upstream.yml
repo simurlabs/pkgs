@@ -1,0 +1,61 @@
+name: Upstream
+
+# Once a day: for every recipe whose upstream has a newer release (whole
+# tag matched, at least min_release_age old), open one pull request that
+# moves its pin. Build and Test then run on it like on any other change.
+# A recipe with "auto_merge": true gets auto-merge (merge commit) turned on,
+# so it lands once every required check passes.
+#
+# Pull requests opened with the default token start no workflows (a GitHub
+# rule). With the optional secret PKGS_BOT_TOKEN (a GitHub App or
+# fine-grained token: contents and pull requests read/write on this
+# repository) they do; docs/publishing.md.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    name: Watch upstream releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq pacman-contrib github-cli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: One pull request per package
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
+        run: |
+          set -eu
+          useradd -m bump
+          git config --global user.name "Simurvan upstream watcher"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bin/upstream check | while read -r name old new; do
+            branch="upstream/$name-$new"
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+              echo "$branch is already open"; continue
+            fi
+            git checkout -q -B "$branch" origin/main
+            chown -R bump: "pkgbuilds/$name"
+            runuser -u bump -- env GITHUB_TOKEN= bin/upstream bump "$name" "$new"
+            chown -R root: "pkgbuilds/$name"
+            git add "pkgbuilds/$name"
+            git commit -qm "$name: $old -> $new"
+            git push -q origin "$branch"
+            gh pr create --base main --head "$branch" --title "$name: $old -> $new"               --body "Upstream released $new (whole tag matched, older than min_release_age). Checksums updated by updpkgsums; Build and Test check the rest."
+            if jq -e '.auto_merge == true' "pkgbuilds/$name/meta.json" >/dev/null; then
+              gh pr merge "$branch" --auto --merge || echo "::warning::auto-merge could not be turned on for $branch"
+            fi
+            git checkout -q origin/main
+          done

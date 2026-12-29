@@ -1,0 +1,104 @@
+name: Publish
+
+# Sign the packages a successful Build run on main made and tested, and add
+# them to the testing channel (data/publish.conf). The bytes published are
+# the bytes Build installed and checked; nothing is rebuilt here.
+#
+# OFF until set up (docs/publishing.md): the repository variable
+# PUBLISH_ENABLED must be "true", and the environment "publish" must hold
+# the secret PKGS_SIGNING_KEY and the variable PKGS_SIGNING_KEY_FPR.
+# Without them every run ends early with a notice and changes nothing.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Is publishing on?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+    steps:
+      - id: gate
+        env:
+          ENABLED: ${{ vars.PUBLISH_ENABLED }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -eu
+          if [ "$ENABLED" != true ]; then
+            echo "::notice::Publishing is off (repository variable PUBLISH_ENABLED is not true; docs/publishing.md). Nothing was published."
+            echo "go=no" >>"$GITHUB_OUTPUT"
+          elif [ "$CONCLUSION" != success ] || [ "$EVENT" != push ]; then
+            echo "::notice::Build on main did not succeed ($CONCLUSION, $EVENT). Nothing was published."
+            echo "go=no" >>"$GITHUB_OUTPUT"
+          else
+            echo "go=yes" >>"$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Sign and publish to testing
+    needs: gate
+    if: needs.gate.outputs.go == 'yes'
+    environment: publish
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - name: Is the key there?
+        id: key
+        env:
+          KEY: ${{ secrets.PKGS_SIGNING_KEY }}
+          FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
+        run: |
+          set -eu
+          if [ -z "$KEY" ] || [ -z "$FPR" ]; then
+            echo "::notice::Environment publish has no PKGS_SIGNING_KEY secret or PKGS_SIGNING_KEY_FPR variable (docs/publishing.md). Nothing was published."
+            echo "ok=no" >>"$GITHUB_OUTPUT"
+          else
+            echo "ok=yes" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.key.outputs.ok == 'yes'
+        run: pacman -Syu --noconfirm --needed git jq gnupg github-cli libarchive
+      - if: steps.key.outputs.ok == 'yes'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - if: steps.key.outputs.ok == 'yes'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: out/
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Sign and publish
+        if: steps.key.outputs.ok == 'yes'
+        env:
+          KEY: ${{ secrets.PKGS_SIGNING_KEY }}
+          KEY_FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          shopt -s nullglob
+          files=(out/*.pkg.tar.zst)
+          if [ ${#files[@]} -eq 0 ]; then echo "::notice::Build made no packages; nothing to publish."; exit 0; fi
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          printf '%s\n' "$KEY" | gpg --batch --import
+          bin/publish testing "${files[@]}"
+          rm -rf "$GNUPGHOME"

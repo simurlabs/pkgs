@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Sign packages and add them to a channel, a GitHub release of
+# data/publish.conf's GITHUB_REPO. Runs only in the gated publish job.
+#
+#   bin/publish CHANNEL FILE.pkg.tar.zst...
+#
+# Needs: gh (GH_TOKEN with contents: write), gpg with the signing key
+# imported, KEY_FPR (the signing key's fingerprint), repo-add.
+#
+# Rules it keeps:
+# - a file name that is already published is never uploaded again: the
+#   same bytes are skipped, different bytes stop the publish (bump pkgrel);
+# - a channel only moves forward: a version that is not above the one the
+#   channel has stops the publish;
+# - every publish appends one line to the channel's publish-log.tsv.
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+# shellcheck source=data/publish.conf
+source "$PKGS_TOOLS/data/publish.conf"
+
+(($# >= 2)) || die "usage: bin/publish CHANNEL FILE.pkg.tar.zst..."
+channel=$1
+shift
+[[ " $CHANNELS " == *" $channel "* ]] || die "unknown channel '$channel' (data/publish.conf CHANNELS)"
+[[ ${KEY_FPR-} =~ ^[0-9A-F]{40}$ ]] || die "KEY_FPR must be the signing key's full fingerprint"
+gpg --batch --list-secret-keys "$KEY_FPR" >/dev/null 2>&1 || die "the signing key $KEY_FPR is not in gpg"
+command -v repo-add >/dev/null || die "repo-add (pacman) is needed"
+tag=$RELEASE_PREFIX$channel
+db=$REPO_NAME.db
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gh release view "$tag" -R "$GITHUB_REPO" >/dev/null 2>&1 ||
+    gh release create "$tag" -R "$GITHUB_REPO" --title "$REPO_NAME $channel" \
+        --notes "Signed pacman repository $REPO_NAME, channel $channel. Written by CI only." >/dev/null
+gh release download "$tag" -R "$GITHUB_REPO" -D "$work" \
+    -p "$db.tar.gz" -p "$db.tar.gz.sig" -p "$REPO_NAME.files.tar.gz" -p "$REPO_NAME.files.tar.gz.sig" \
+    -p publish-log.tsv 2>/dev/null || true
+mapfile -t assets < <(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].name')
+
+# Published versions, from the database (name<TAB>version).
+published() {
+    [[ -f $work/$db.tar.gz ]] || return 0
+    tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc' 2>/dev/null |
+        awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}'
+}
+declare -A have=()
+while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(published)
+
+new=()
+for p in "$@"; do
+    f=${p##*/}
+    name=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgname = //p')
+    ver=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgver = //p')
+    if printf '%s\n' "${assets[@]}" | grep -qxF "$f"; then
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work/old" -p "$f" >/dev/null
+        if cmp -s "$p" "$work/old/$f"; then
+            note "$f is already published with these bytes; skipped"
+            continue
+        fi
+        die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
+    fi
+    if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
+        die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+    fi
+    cp "$p" "$work/$f"
+    gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
+    new+=("$f")
+done
+((${#new[@]})) || { note "nothing new for $channel"; exit 0; }
+
+(cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}")
+# The fixed names pacman reads (no symlinks in a release).
+cp "$work/$db.tar.gz" "$work/$db"
+cp "$work/$db.tar.gz.sig" "$work/$db.sig"
+cp "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files"
+cp "$work/$REPO_NAME.files.tar.gz.sig" "$work/$REPO_NAME.files.sig"
+
+# Packages first (never replaced), then the databases that name them.
+for f in "${new[@]}"; do
+    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f" "$work/$f.sig"
+done
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+for f in "${new[@]}"; do
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$(sha256sum "$work/$f" | cut -d' ' -f1)" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
+done
+gh release upload "$tag" -R "$GITHUB_REPO" --clobber \
+    "$work/$db" "$work/$db.sig" "$work/$db.tar.gz" "$work/$db.tar.gz.sig" \
+    "$work/$REPO_NAME.files" "$work/$REPO_NAME.files.sig" \
+    "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files.tar.gz.sig" \
+    "$work/publish-log.tsv"
+note "published to $channel: ${new[*]}"

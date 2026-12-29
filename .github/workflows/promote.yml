@@ -1,0 +1,64 @@
+name: Promote
+
+# Move packages from testing to stable, by hand. Each file is checked
+# against its testing signature, installed into a fresh container on the
+# snapshot day, then signed into stable; stable only moves forward and a
+# published file never changes (bin/publish). Off until publishing is set
+# up (docs/publishing.md).
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "Package names to promote (space separated)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: Promote to stable
+    if: vars.PUBLISH_ENABLED == 'true'
+    environment: publish
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - name: Is the key there?
+        env:
+          KEY: ${{ secrets.PKGS_SIGNING_KEY }}
+          FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
+        run: |
+          set -eu
+          if [ -z "$KEY" ] || [ -z "$FPR" ]; then
+            echo "::error::Environment publish has no PKGS_SIGNING_KEY secret or PKGS_SIGNING_KEY_FPR variable (docs/publishing.md)."
+            exit 1
+          fi
+      - run: pacman -Syu --noconfirm --needed git jq gnupg github-cli libarchive
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch, verify, install test, publish
+        env:
+          KEY: ${{ secrets.PKGS_SIGNING_KEY }}
+          KEY_FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
+          GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -eu
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          printf '%s\n' "$KEY" | gpg --batch --import
+          read -ra names <<<"$PACKAGES"
+          mapfile -t files < <(bin/promote-fetch promote "${names[@]}")
+          for f in "${files[@]}"; do
+            n=$(bsdtar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')
+            bin/install-test "$n" "$f"
+          done
+          bin/publish stable "${files[@]}"
+          rm -rf "$GNUPGHOME"

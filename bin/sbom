@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Write an SPDX 2.3 JSON SBOM for one built package: the package itself,
+# every pinned source of its recipe, and every package it was built with
+# (from its .BUILDINFO). The timestamp is the build's SOURCE_DATE_EPOCH, so
+# two identical builds give identical SBOMs.
+#
+#   bin/sbom --license SPDX FILE.pkg.tar.zst RECIPE_DIR
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+[[ ${1-} == --license ]] || die "usage: bin/sbom --license SPDX FILE RECIPE_DIR"
+license=$2 pkg=$3 dir=$4
+json=$(recipe_json "$dir")
+buildinfo=$(bsdtar -xOf "$pkg" .BUILDINFO)
+pkginfo=$(bsdtar -xOf "$pkg" .PKGINFO)
+field() { sed -n "s/^$1 = //p" <<<"$2" | head -n1; }
+name=$(field pkgname "$pkginfo")
+version=$(field pkgver "$pkginfo")
+epoch=$(field builddate "$buildinfo")
+[[ -n $epoch ]] || epoch=${SOURCE_DATE_EPOCH:-0}
+created=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
+sha=$(sha256sum "$pkg" | cut -d' ' -f1)
+installed=$(sed -n 's/^installed = //p' <<<"$buildinfo")
+
+jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
+    --arg license "$license" --arg sha "$sha" --arg created "$created" \
+    --argjson recipe "$json" --arg installed "$installed" '
+  def spdxid: gsub("[^A-Za-z0-9.-]"; "-");
+  ($recipe.source + $recipe.source_x86_64) as $src
+  | ($recipe.sha256sums + $recipe.sha256sums_x86_64) as $sums
+  | [range(0; $src | length) | {i: ., s: $src[.], h: ($sums[.] // "")}] as $sources
+  | ($installed | split("\n") | map(select(length > 0))) as $tools
+  | {
+      spdxVersion: "SPDX-2.3",
+      dataLicense: "CC0-1.0",
+      SPDXID: "SPDXRef-DOCUMENT",
+      name: $file,
+      documentNamespace: "https://github.com/simurlabs/pkgs/sbom/\($file)/\($sha)",
+      creationInfo: {created: $created, creators: ["Tool: simurlabs-pkgs-bin-sbom"]},
+      packages: (
+        [{SPDXID: "SPDXRef-Package", name: $name, versionInfo: $version,
+          downloadLocation: "NOASSERTION", filesAnalyzed: false,
+          licenseConcluded: "NOASSERTION", licenseDeclared: $license,
+          copyrightText: "NOASSERTION",
+          checksums: [{algorithm: "SHA256", checksumValue: $sha}]}]
+        + [$sources[] | {
+            SPDXID: "SPDXRef-Source-\(.i)",
+            name: (.s | split("::")[0] | split("/")[-1] | split("#")[0]),
+            downloadLocation: (if (.s | split("::")[-1] | test("://")) then (.s | split("::")[-1]) else "NOASSERTION" end),
+            filesAnalyzed: false, licenseConcluded: "NOASSERTION", licenseDeclared: "NOASSERTION",
+            copyrightText: "NOASSERTION",
+            checksums: (if (.h | test("^[0-9a-f]{64}$")) then [{algorithm: "SHA256", checksumValue: .h}] else [] end)}]
+        + [$tools | to_entries[] | {
+            SPDXID: "SPDXRef-Build-\(.key)-\(.value | spdxid)",
+            name: (.value | sub("-[^-]+-[^-]+-[^-]+$"; "")),
+            versionInfo: (.value | capture("-(?<v>[^-]+-[^-]+)-[^-]+$").v // "NOASSERTION"),
+            downloadLocation: "NOASSERTION", filesAnalyzed: false,
+            licenseConcluded: "NOASSERTION", licenseDeclared: "NOASSERTION", copyrightText: "NOASSERTION"}]
+      ),
+      relationships: (
+        [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES", relatedSpdxElement: "SPDXRef-Package"}]
+        + [$sources[] | {spdxElementId: "SPDXRef-Package", relationshipType: "GENERATED_FROM", relatedSpdxElement: "SPDXRef-Source-\(.i)"}]
+        + [$tools | to_entries[] | {spdxElementId: "SPDXRef-Build-\(.key)-\(.value | spdxid)", relationshipType: "BUILD_TOOL_OF", relatedSpdxElement: "SPDXRef-Package"}]
+      )
+    }'

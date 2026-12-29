@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Check built package files before they leave the build: every file owned
+# by root, no setuid or setgid bit, nothing world-writable, nothing in
+# places a package must not touch, the build record present, and no claim
+# on a name that belongs to the OS.
+#
+#   bin/check-package FILE.pkg.tar.zst...
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($#)) || die "usage: bin/check-package FILE.pkg.tar.zst..."
+mapfile -t reserved < <(grep -Ev '^\s*(#|$)' "$PKGS_TOOLS/data/reserved.txt")
+errors=0
+fail() {
+    printf 'FAIL %s: %s\n' "$1" "$2"
+    errors=$((errors + 1))
+}
+
+for p in "$@"; do
+    f=${p##*/}
+    [[ -f $p ]] || { fail "$f" "no such file"; continue; }
+    listing=$(bsdtar -tvf "$p") || { fail "$f" "not a readable package"; continue; }
+    for meta in .PKGINFO .BUILDINFO .MTREE; do
+        grep -qE " ${meta//./\\.}\$" <<<"$listing" || fail "$f" "has no $meta"
+    done
+    # mode links owner group size month day time path
+    while read -r mode _ owner group _ _ _ _ path; do
+        [[ $path == .PKGINFO || $path == .BUILDINFO || $path == .MTREE || $path == .INSTALL ]] && continue
+        [[ $owner == root && $group == root ]] || fail "$f" "$path is owned by $owner:$group, not root:root"
+        [[ ${mode:3:1} == [sS] || ${mode:6:1} == [sS] ]] && fail "$f" "$path is setuid or setgid ($mode)"
+        if [[ ${mode:0:1} != l && ${mode:8:1} == w && ${mode:9:1} != [tT] ]]; then
+            fail "$f" "$path is writable by everyone ($mode)"
+        fi
+        case $path in
+            usr/local/* | home/* | root/* | tmp/* | var/tmp/* | run/* | dev/* | proc/* | sys/*)
+                fail "$f" "$path is in a place packages must not install to" ;;
+        esac
+    done <<<"$listing"
+    pkginfo=$(bsdtar -xOf "$p" .PKGINFO 2>/dev/null || true)
+    while IFS=' = ' read -r key value; do
+        case $key in
+            pkgname | provides | replaces)
+                v=${value%%[<>=]*}
+                for r in "${reserved[@]}"; do
+                    [[ $v == "$r" ]] && fail "$f" "$key = $value claims a name that belongs to the OS"
+                done
+                ;;
+        esac
+    done <<<"$pkginfo"
+done
+
+((errors == 0)) || { printf '%d problem(s)\n' "$errors"; exit 1; }
+printf 'ok: %d package(s) checked\n' "$#"

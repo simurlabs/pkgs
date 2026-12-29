@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Start a recipe: pkgbuilds/NAME/PKGBUILD and meta.json from a template,
+# to be filled in by hand.
+#
+#   bin/add-package [--kind source|appimage|archive] NAME
+#
+# source    built from an upstream source tarball
+# appimage  an upstream AppImage unpacked into /opt/NAME (no FUSE at run time)
+# archive   an upstream release archive of prebuilt files into /opt/NAME
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+kind=source
+[[ ${1-} == --kind ]] && { kind=$2; shift 2; }
+(($# == 1)) || die "usage: bin/add-package [--kind source|appimage|archive] NAME"
+name=$1
+[[ $name =~ ^[a-z0-9][a-z0-9@._+-]*$ ]] || die "'$name' is not a valid package name"
+dir=$PKGS_ROOT/pkgbuilds/$name
+[[ ! -e $dir ]] || die "pkgbuilds/$name already exists"
+tpl=$PKGS_TOOLS/data/templates/$kind.PKGBUILD
+[[ -f $tpl ]] || die "no template for kind '$kind'"
+mkdir -p "$dir"
+sed "s/@NAME@/$name/g" "$tpl" >"$dir/PKGBUILD"
+cat >"$dir/meta.json" <<JSON
+{
+  "license": "FILL-IN-SPDX-ID",
+  "redistributable": false,
+  "license_evidence": "https://FILL-IN-link-to-the-upstream-licence",
+  "upstream": {
+    "type": "github-release",
+    "repo": "OWNER/REPO",
+    "version_regex": "^v([0-9]+\\\\.[0-9]+\\\\.[0-9]+)\$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": []
+}
+JSON
+note "created pkgbuilds/$name ($kind). Fill in the PKGBUILD and meta.json, then: bin/check $name && bin/build --twice $name"

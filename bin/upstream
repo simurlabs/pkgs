@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# The upstream watcher.
+#
+#   bin/upstream check [NAME...]   print "NAME CURRENT NEW" for each recipe
+#                                  whose upstream has a newer release that
+#                                  is at least min_release_age old
+#   bin/upstream bump NAME VERSION set pkgver, pkgrel=1 and new checksums
+#                                  (needs updpkgsums: run in Arch)
+#
+# A release counts only if its whole tag matches upstream.version_regex;
+# the regex's first group is the version. Pre-releases and drafts never
+# count. GITHUB_TOKEN, when set, is used for the GitHub API.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+newer() {
+    if command -v vercmp >/dev/null; then
+        (($(vercmp "$1" "$2") > 0))
+    else
+        [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1) == "$1" ]]
+    fi
+}
+
+age_seconds() {
+    local a=$1
+    case $a in
+        *h) printf '%d' $((${a%h} * 3600)) ;;
+        *d) printf '%d' $((${a%d} * 86400)) ;;
+        *) die "bad min_release_age '$a'" ;;
+    esac
+}
+
+# "VERSION<TAB>PUBLISHED_EPOCH" of every matching release, newest first.
+candidates() {
+    local meta=$1 type re
+    type=$(jq -r '.upstream.type' "$meta")
+    re=$(jq -r '.upstream.version_regex' "$meta")
+    case $type in
+        github-release)
+            local repo auth=()
+            repo=$(jq -r '.upstream.repo' "$meta")
+            [[ -n ${GITHUB_TOKEN-} ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+            curl -fsSL "${auth[@]}" -H 'Accept: application/vnd.github+json' \
+                "https://api.github.com/repos/$repo/releases?per_page=50" |
+                jq -r --arg re "$re" '.[] | select((.draft | not) and (.prerelease | not))
+                    | select(.tag_name | test($re))
+                    | "\(.tag_name | capture($re) | to_entries[0].value)\t\(.published_at | fromdateiso8601)"'
+            ;;
+        git-tag)
+            # Tags carry no date here; the age rule needs a release date,
+            # so a tag counts from the first time the watcher sees it is
+            # not tracked: min_release_age is enforced only for releases.
+            local url
+            url=$(jq -r '.upstream.url' "$meta")
+            git ls-remote --tags --refs "$url" | sed 's|.*refs/tags/||' |
+                jq -Rr --arg re "$re" 'select(test($re)) | "\(capture($re) | to_entries[0].value)\t0"'
+            ;;
+        *) return 0 ;;
+    esac
+}
+
+cmd=${1-}
+shift || true
+case $cmd in
+    check)
+        names=("$@")
+        ((${#names[@]})) || mapfile -t names < <(list_recipes)
+        now=$(date +%s)
+        for name in "${names[@]}"; do
+            meta=$PKGS_ROOT/pkgbuilds/$name/meta.json
+            [[ -f $meta ]] || continue
+            [[ $(jq -r '.upstream.type' "$meta") != none ]] || continue
+            current=$(recipe_json "$PKGS_ROOT/pkgbuilds/$name" | jq -r .pkgver)
+            min=$(age_seconds "$(jq -r '.upstream.min_release_age // "24h"' "$meta")")
+            best=""
+            while IFS=$'\t' read -r v published; do
+                [[ -n $v ]] || continue
+                [[ $v =~ ^[A-Za-z0-9._+]+$ ]] || continue # not a valid pkgver
+                ((published == 0 || now - published >= min)) || continue
+                if [[ -z $best ]] || newer "$v" "$best"; then best=$v; fi
+            done < <(candidates "$meta" || note "$name: could not read upstream")
+            if [[ -n $best ]] && newer "$best" "$current"; then
+                printf '%s %s %s\n' "$name" "$current" "$best"
+            fi
+        done
+        ;;
+    bump)
+        (($# == 2)) || die "usage: bin/upstream bump NAME VERSION"
+        name=$1 version=$2
+        [[ $version =~ ^[A-Za-z0-9._+]+$ ]] || die "'$version' is not a valid pkgver"
+        dir=$PKGS_ROOT/pkgbuilds/$name
+        [[ -f $dir/PKGBUILD ]] || die "no recipe $name"
+        command -v updpkgsums >/dev/null || die "updpkgsums (pacman-contrib) is needed"
+        sed -i -E -e "s/^pkgver=.*/pkgver=$version/" -e 's/^pkgrel=.*/pkgrel=1/' "$dir/PKGBUILD"
+        (cd "$dir" && updpkgsums)
+        "$PKGS_ROOT/bin/check" "$name"
+        ;;
+    *) die "usage: bin/upstream check [NAME...] | bin/upstream bump NAME VERSION" ;;
+esac

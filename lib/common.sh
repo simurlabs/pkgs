@@ -1,0 +1,107 @@
+# shellcheck shell=bash
+# Shared helpers for the tools in bin/. Sourced, never run.
+
+PKGS_ROOT=${PKGS_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
+# The tooling's own data (reserved names, licences) always comes from this
+# checkout, even when PKGS_ROOT points at a test fixture.
+PKGS_TOOLS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+die() {
+    printf '%s: %s\n' "${0##*/}" "$*" >&2
+    exit 1
+}
+
+note() {
+    printf '%s: %s\n' "${0##*/}" "$*" >&2
+}
+
+# Every recipe directory name, sorted.
+list_recipes() {
+    local d
+    for d in "$PKGS_ROOT"/pkgbuilds/*/; do
+        [[ -d $d ]] || continue
+        d=${d%/}
+        printf '%s\n' "${d##*/}"
+    done
+}
+
+# Print a recipe's variables as one JSON object. The PKGBUILD is sourced in
+# a clean bash with no environment, the same way makepkg reads it; recipes
+# are reviewed code in this repository, never input from outside it.
+recipe_json() {
+    local dir=$1
+    [[ -f $dir/PKGBUILD ]] || die "$dir has no PKGBUILD"
+    (
+        cd "$dir" || exit 1
+        # shellcheck disable=SC2016  # expanded by the inner bash
+        env -i PATH=/usr/bin:/bin CARCH=x86_64 bash --noprofile --norc -c '
+            set -e
+            source ./PKGBUILD >/dev/null
+            arr() {
+                local name=$1
+                local -n ref=$name 2>/dev/null || { printf "[]"; return; }
+                if [[ ${#ref[@]} -eq 0 ]]; then printf "[]"; return; fi
+                printf "%s\0" "${ref[@]}" | jq -Rs "split(\"\u0000\") | .[:-1]"
+            }
+            out="{}"
+            for v in pkgname arch license depends makedepends checkdepends optdepends \
+                     provides replaces conflicts validpgpkeys options \
+                     source source_x86_64 source_aarch64 \
+                     sha256sums sha256sums_x86_64 sha256sums_aarch64 \
+                     sha512sums sha512sums_x86_64 sha512sums_aarch64 \
+                     b2sums b2sums_x86_64 b2sums_aarch64 md5sums sha1sums; do
+                out=$(jq -c --arg k "$v" --argjson a "$(arr "$v")" ". + {(\$k): \$a}" <<<"$out")
+            done
+            jq -c --arg pkgver "${pkgver-}" --arg pkgrel "${pkgrel-}" --arg epoch "${epoch-}" \
+                ". + {pkgver: \$pkgver, pkgrel: \$pkgrel, epoch: \$epoch}" <<<"$out"
+        '
+    )
+}
+
+# The full version makepkg gives a recipe: [epoch:]pkgver-pkgrel.
+recipe_version() {
+    jq -r 'if .epoch != "" then "\(.epoch):" else "" end + "\(.pkgver)-\(.pkgrel)"' <<<"$1"
+}
+
+# shellcheck source=data/build.conf
+source "$PKGS_TOOLS/data/build.conf"
+
+in_arch_container() {
+    [[ -f /etc/arch-release ]] && ((EUID == 0))
+}
+
+# Point pacman at the snapshot day and move this container to it. Runs in
+# a throwaway container only.
+use_snapshot() {
+    in_arch_container || die "use_snapshot runs as root in an Arch container"
+    [[ $SNAPSHOT =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || die "data/build.conf has no valid SNAPSHOT"
+    local u
+    {
+        printf '# Simurvan packages: Arch snapshot %s\n' "$SNAPSHOT"
+        for u in "$ARCHIVE_URL" $ARCHIVE_MIRRORS; do
+            # shellcheck disable=SC2016  # pacman's own variables
+            printf 'Server = %s/%s/$repo/os/$arch\n' "$u" "$SNAPSHOT"
+        done
+    } >/etc/pacman.d/mirrorlist
+    # No partial downloads of a different day: the container's own
+    # newer packages are moved back to the snapshot (-uu).
+    for _ in 1 2 3; do
+        pacman -Syyuu --noconfirm --noprogressbar && return 0
+        sleep 15
+    done
+    die "moving this container to snapshot $SNAPSHOT failed"
+}
+
+# pacman -S with retries (the archive is sometimes slow).
+pacman_install() {
+    for _ in 1 2 3; do
+        pacman -S --noconfirm --needed --noprogressbar "$@" && return 0
+        sleep 15
+    done
+    die "pacman -S $* failed"
+}
+
+# Is this file an ELF object? (no `file` needed)
+is_elf() {
+    [[ -f $1 && ! -L $1 ]] && [[ $(head -c4 -- "$1" 2>/dev/null | od -An -c | tr -d ' ') == '177ELF' ]]
+}

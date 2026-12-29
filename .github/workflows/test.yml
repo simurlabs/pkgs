@@ -1,0 +1,44 @@
+name: Test
+
+# The tooling and every recipe, on each pull request and on main: lint,
+# the recipe checks (licence gate, pinned sources, vendored keys,
+# ownership), the tooling's own tests, and the version bump rule.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (shellcheck, actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bin/lint-tools "$RUNNER_TEMP/lint"
+      - run: bin/lint "$RUNNER_TEMP/lint"
+
+  recipes:
+    name: Recipe checks and tooling tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq gnupg libarchive
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: bin/check
+      - run: tests/run.sh
+      - name: A changed recipe carries a higher version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: bin/check-bump "$BASE"

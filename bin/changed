@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Which recipes a change needs built, as a JSON matrix for CI:
+# [{"name": "...", "arch": "x86_64"}, ...]
+#
+#   bin/changed BASE_REF     recipes changed since BASE_REF; every recipe
+#                            when the tooling (bin/, lib/, data/) changed
+#   bin/changed --all        every recipe
+#   bin/changed NAME...      these recipes
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($#)) || die "usage: bin/changed BASE_REF | --all | NAME..."
+names=()
+if [[ $1 == --all ]]; then
+    mapfile -t names < <(list_recipes)
+elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null; then
+    files=$(git -C "$PKGS_ROOT" diff --name-only "$1"...HEAD)
+    if grep -qE '^(bin|lib|data)/' <<<"$files"; then
+        mapfile -t names < <(list_recipes)
+    else
+        mapfile -t names < <(grep -E '^pkgbuilds/[^/]+/' <<<"$files" | cut -d/ -f2 | sort -u)
+    fi
+else
+    names=("$@")
+fi
+
+out=()
+for name in "${names[@]}"; do
+    dir=$PKGS_ROOT/pkgbuilds/$name
+    [[ -f $dir/PKGBUILD ]] || continue # removed in this change
+    while read -r a; do
+        [[ $a == any ]] && a=x86_64
+        out+=("$(jq -cn --arg n "$name" --arg a "$a" '{name: $n, arch: $a}')")
+    done < <(recipe_json "$dir" | jq -r '.arch[]')
+done
+if ((${#out[@]})); then
+    printf '%s\n' "${out[@]}" | jq -cs 'unique'
+else
+    printf '[]\n'
+fi

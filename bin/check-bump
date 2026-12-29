@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# A published file name never gets new bytes: a recipe that changed since
+# BASE must carry a higher version (pkgver, or pkgrel for the same pkgver).
+#
+#   bin/check-bump BASE_REF
+#
+# Uses pacman's vercmp when it is there (CI runs this in Arch), else
+# sort -V, which agrees for the versions recipes here use.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($# == 1)) || die "usage: bin/check-bump BASE_REF"
+base=$1
+newer() { # is $1 > $2 ?
+    if command -v vercmp >/dev/null; then
+        (($(vercmp "$1" "$2") > 0))
+    else
+        [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1) == "$1" ]]
+    fi
+}
+
+errors=0
+mapfile -t changed < <(git -C "$PKGS_ROOT" diff --name-only "$base"...HEAD -- pkgbuilds/ | cut -d/ -f2 | sort -u)
+for name in "${changed[@]}"; do
+    [[ -f $PKGS_ROOT/pkgbuilds/$name/PKGBUILD ]] || continue # removed
+    git -C "$PKGS_ROOT" cat-file -e "$base:pkgbuilds/$name/PKGBUILD" 2>/dev/null || {
+        printf 'new %s\n' "$name"
+        continue
+    }
+    # Only meta.json changed: the package bytes do not change.
+    if ! git -C "$PKGS_ROOT" diff --quiet "$base"...HEAD -- "pkgbuilds/$name" ':!pkgbuilds/*/meta.json'; then
+        old=$(mktemp -d)
+        git -C "$PKGS_ROOT" archive "$base" "pkgbuilds/$name" | tar -x -C "$old"
+        was=$(recipe_version "$(recipe_json "$old/pkgbuilds/$name")")
+        now=$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$name")")
+        rm -rf "$old"
+        if newer "$now" "$was"; then
+            printf 'bumped %s %s -> %s\n' "$name" "$was" "$now"
+        else
+            printf 'FAIL %s: recipe changed but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            errors=$((errors + 1))
+        fi
+    fi
+done
+((errors == 0)) || exit 1

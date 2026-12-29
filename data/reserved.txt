@@ -1,0 +1,15 @@
+# Package names that belong to the OS itself or to the base system. No
+# recipe here may be named one of these, provide it, or replace it: a
+# recipe that did could take over the keyring that decides which packages
+# a machine trusts, or the package manager itself.
+simurvan
+simurvan-keyring
+simurvan-snapshot
+simurvan-mirrorlist
+archlinux-keyring
+pacman
+pacman-mirrorlist
+filesystem
+glibc
+systemd
+sudo
