@@ -168,7 +168,7 @@ ldd_own_undefined() {
 # A lazily bound library's are left out: only a call into them would fail,
 # and the library's own check notes them.
 ldd_fatal_undefined() {
-    local file=$1 line sym obj dyn
+    local file=$1 line sym obj dyn rels
     declare -A bindnow=()
     while IFS= read -r line; do
         [[ $line == "undefined symbol: "* ]] || continue
@@ -186,7 +186,15 @@ ldd_fatal_undefined() {
             dyn=$(readelf -dW "$obj" 2>/dev/null || true)
             grep -qE '\((FLAGS|FLAGS_1)\).*\b(BIND_NOW|NOW)\b' <<<"$dyn" && bindnow[$obj]=yes
         fi
-        [[ ${bindnow[$obj]} == yes ]] && printf '%s\n' "$sym"
+        if [[ ${bindnow[$obj]} == yes ]]; then
+            printf '%s\n' "$sym"
+            continue
+        fi
+        # Lazily bound: only a call through the PLT (JUMP_SLOT) waits for its
+        # first use; a data reference (GLOB_DAT, 64, COPY...) is resolved at
+        # startup and stops the program just the same.
+        rels=$(readelf -rW "$obj" 2>/dev/null || true)
+        awk -v s="$sym" '$5 == s && $3 !~ /JUMP_SLOT/ { x = 1 } END { exit !x }' <<<"$rels" && printf '%s\n' "$sym"
     done
     return 0
 }

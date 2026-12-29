@@ -237,7 +237,7 @@ wf_step() {
 stub_cmd() { printf '#!/bin/sh\necho "%s $*" >>"$STUBLOG"\nexit %s\n' "$1" "${2:-0}" >"$3/$1" && chmod +x "$3/$1"; }
 # Upstream: whatever way a bump ends, the recipe goes back to root.
 uw=$tmp/upstream-wf && mkdir -p "$uw/stub" "$uw/repo/bin" "$uw/repo/pkgbuilds/hello"
-for c in useradd chown; do stub_cmd "$c" 0 "$uw/stub"; done
+for c in useradd chown pkill; do stub_cmd "$c" 0 "$uw/stub"; done
 # shellcheck disable=SC2016  # the stubs expand their own arguments
 {
 printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw/stub/git"
@@ -349,7 +349,7 @@ if command -v bsdtar >/dev/null; then
     pub "$rel" "$a2" >/dev/null
     st=0; pub "$rel" "$a" >/dev/null || st=$?
     ver=$(tar -xzOf "$rel/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%VERSION%$/{n;p}' | xargs)
-    unit "publish: a retried older publish is refused and the channel keeps the newer version" "1 2.0-1" "$st $ver"
+    unit "publish: a retried older publish is skipped and the channel keeps the newer version" "0 2.0-1" "$st $ver"
     # ...while a retry of the version the channel has still passes.
     st=0; pub "$rel" "$a2" >/dev/null || st=$?
     unit "publish: a retry of the channel's own version still passes" "0" "$st"
@@ -379,7 +379,7 @@ unit "install test: the claims check runs on every package" "1" "$(grep -c 'snap
 # Upstream: the unprivileged bump gets no token at all, and the checkout
 # leaves none in .git/config.
 uw2=$tmp/upstream-wf2 && mkdir -p "$uw2/stub" "$uw2/repo/bin" "$uw2/repo/pkgbuilds/hello"
-for c in useradd chown; do stub_cmd "$c" 0 "$uw2/stub"; done
+for c in useradd chown pkill; do stub_cmd "$c" 0 "$uw2/stub"; done
 # shellcheck disable=SC2016  # the stubs expand their own arguments
 {
 printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw2/stub/git"
@@ -409,10 +409,6 @@ if command -v bsdtar >/dev/null; then
 fi
 
 # Review round 4 (CodeRabbit on #1 and #2).
-# Build: main's pushes never replace each other's pending run (each plans
-# only its own changes), so only pull requests share a group.
-unit "build workflow: a main push gets its own concurrency group" "1" \
-    "$(grep -cF "format('build-{0}', github.run_id)" "$here/.github/workflows/build.yml")"
 # Upstream: the push's credential is in the environment, not the command
 # line; whatever the bump left running is stopped; only the PKGBUILD is
 # committed; auto-merge is read from main, not from what the bump wrote.
@@ -502,6 +498,75 @@ got=$(PATH="$rs:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_f
 unit "ldd -r: a program's own symbols and a bind-now library's count" "own_sym missing" "$got"
 # shellcheck disable=SC2016  # a literal string in the script
 unit "install test: programs are checked with ldd_fatal_undefined" "1" "$(grep -c 'ldd_fatal_undefined "$f"' "$here/bin/install-test")"
+
+# Review round 5 (Greptile on #1 and #2): a retry of the same publish logs
+# its own source commit, not "repaired".
+if command -v bsdtar >/dev/null; then
+    rel=$pw/log-commit
+    GH_FAIL_UPLOAD=publish-log.tsv GITHUB_SHA=c0ffee pub "$rel" "$a" >/dev/null || true
+    GITHUB_SHA=c0ffee pub "$rel" "$a" >/dev/null || true
+    unit "publish: a retry logs the source commit of its own files" "c0ffee" \
+        "$(awk -F'\t' '$3 ~ /^alpha-1.0-1/ {print $5}' "$rel/publish-log.tsv" 2>/dev/null | xargs)"
+fi
+
+# Review round 6 (CodeRabbit on #1 and #2).
+# Main builds are serial again (one group, nothing cancelled), and a main
+# push plans every recipe the testing channel does not have yet, so a
+# build or publish GitHub replaced while pending is caught up by the next.
+unit "build workflow: main builds share one group again" "1" \
+    "$(grep -cF "group: build-\${{ github.ref }}" "$here/.github/workflows/build.yml")"
+# shellcheck disable=SC2016  # a literal string in the workflow
+unit "build workflow: a main push plans what the channel lacks" "1" \
+    "$(grep -c 'm=$(bin/changed --unpublished' "$here/.github/workflows/build.yml")"
+up6=$tmp/unpub && good_recipe "$up6" && good_recipe "$up6" beta && good_recipe "$up6" gamma
+(cd "$up6" && git init -q && git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -qm base)
+mkdir -p "$up6/db/hello-1.2.3-1" "$up6/db/beta-1.0-1"
+printf '%%NAME%%\nhello\n\n%%VERSION%%\n1.2.3-1\n' >"$up6/db/hello-1.2.3-1/desc"
+printf '%%NAME%%\nbeta\n\n%%VERSION%%\n1.0-1\n' >"$up6/db/beta-1.0-1/desc"
+(cd "$up6/db" && tar -czf ../channel.db.tar.gz -- *)
+got=$(cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished channel.db.tar.gz HEAD | jq -r '[.[].name] | join(" ")' || true)
+unit "changed: --unpublished adds every recipe whose version the channel lacks" "beta gamma" "$got"
+got=$(cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished missing.db.tar.gz HEAD | jq -r '[.[].name] | join(" ")' || true)
+unit "changed: --unpublished without a channel database plans only the push's changes" "" "$got"
+if command -v bsdtar >/dev/null; then
+    # A package not above the channel is skipped, not the whole batch.
+    rel=$pw/batch
+    pub "$rel" "$a2" >/dev/null
+    st=0; out=$(pub "$rel" "$a" "$b") || st=$?
+    vers=$(tar -xzOf "$rel/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%NAME%$/{n;h};/^%VERSION%$/{n;H;x;s/\n/=/;p}' | sort | xargs)
+    unit "publish: an older package is skipped and the rest of the batch is published" "0 alpha=2.0-1 beta=1.0-1 skipped" \
+        "$st $vers $([[ $out == *"alpha 1.0-1 is not above"* ]] && echo skipped)"
+    # The stray signature is replaced first, so a stop before the package
+    # still leaves a state the retry repairs; and it verifies.
+    rel=$pw/stray-sig2
+    pub "$rel" "$a" >/dev/null
+    g2=$(pkg gamma 1.1-1)
+    echo stale >"$rel/${g2##*/}.sig"
+    GH_FAIL_UPLOAD=${g2##*/} pub "$rel" "$g2" >/dev/null || true
+    st=0; pub "$rel" "$g2" >/dev/null || st=$?
+    unit "publish: a stray signature is replaced before its package, and the retry finishes" "0 alpha gamma ok" \
+        "$st $(names "$rel") $(PATH="$here/tests/stubs/publish:$PATH" gpg --verify "$rel/${g2##*/}.sig" "$rel/${g2##*/}" && echo ok)"
+fi
+# check-bump: the snapshot is read the way the build reads it (bash), and
+# from the same merge base as the recipe diff.
+run_case "bump: a quoted snapshot that did not move needs no bump" 0 "" \
+    "mkdir -p data && echo 'SNAPSHOT=2026/12/01' >data/build.conf && $gitinit; echo 'SNAPSHOT=\"2026/12/01\"' >data/build.conf; $commit" "$B" base
+run_case "bump: an exported snapshot move needs bumps" 1 "snapshot moved" \
+    "mkdir -p data && echo 'export SNAPSHOT=2026/12/01' >data/build.conf && $gitinit; echo 'export SNAPSHOT=2026/12/20' >data/build.conf; $commit" "$B" base
+run_case "bump: a snapshot moved on the base after the fork is not this branch's move" 0 "" \
+    "mkdir -p data && echo 'SNAPSHOT=2026/12/01' >data/build.conf && $gitinit && git checkout -q -b feat && git checkout -q base && echo 'SNAPSHOT=2026/12/20' >data/build.conf && $commit && git checkout -q feat && sed -i 's/\"auto_merge\": false/\"auto_merge\": true/' $R/meta.json && $commit" "$B" base
+# Check: a local path that stays in the recipe directory is fine.
+run_case "local source ./local.conf passes" 0 "ok:" \
+    "sed -i 's|local.conf)|./local.conf)|' $R/PKGBUILD" "$C"
+# ldd -r: a lazily bound library's data reference is resolved at startup,
+# so it is fatal too; only a function call through the PLT waits.
+lsample2=$'undefined symbol: ff_x\t(/opt/x/lib/liblazy.so.2)\nundefined symbol: missing_data\t(/opt/x/lib/libdata.so.1)'
+rs2=$tmp/readelf2 && mkdir -p "$rs2"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\nfor a; do f=$a; done\ncase "$*" in\n  -rW*liblazy*) echo "000000004018  000300000007 R_X86_64_JUMP_SLOT 0000000000000000 ff_x + 0";;\n  -rW*libdata*) echo "000000003fd8  000200000006 R_X86_64_GLOB_DAT  0000000000000000 missing_data + 0";;\nesac\nexit 0\n' >"$rs2/readelf" && chmod +x "$rs2/readelf"
+# shellcheck disable=SC2016  # expanded by the inner shell
+got=$(env PATH="$rs2:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" "$lsample2" | xargs)
+unit "ldd -r: a lazy library's data relocation is fatal, its PLT call is not" "missing_data" "$got"
 
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then

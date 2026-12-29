@@ -115,7 +115,8 @@ for p in "$@"; do
         # unless the channel has moved past it since (a re-run of an old
         # publish must not take the channel back).
         if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
-            die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+            note "$name $ver is not above $channel's ${have[$name]}; skipped (channels only move forward)"
+            continue
         fi
         cp "$p" "$work/$f"
         if has_asset "$f.sig"; then
@@ -128,8 +129,11 @@ for p in "$@"; do
         resume+=("$f")
         continue
     fi
+    # Older than what the channel has (an out-of-order or re-run build):
+    # skipped, so the rest of the batch still goes out.
     if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
-        die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+        note "$name $ver is not above $channel's ${have[$name]}; skipped (channels only move forward)"
+        continue
     fi
     cp "$p" "$work/$f"
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
@@ -144,9 +148,17 @@ logged() {
 }
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 relog=0
-# A package the database already names whose log line never went up (an
-# earlier publish stopped before the log) gets it now, from the database's
-# own file name and checksum, whatever this publish carries.
+for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
+    sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
+    logged "$f" "$sum" && continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
+    relog=$((relog + 1))
+done
+# Then a package the database already names whose log line never went up
+# (an earlier publish stopped before the log) gets it, from the database's
+# own file name and checksum, whatever this publish carries. This publish's
+# own files were logged first, with their source commit; only the rest are
+# marked repaired.
 while IFS=$'\t' read -r f sum; do
     [[ -n $f && -n $sum ]] || continue
     logged "$f" "$sum" && continue
@@ -157,12 +169,6 @@ done < <(
     tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc' 2>/dev/null |
         awk '/^%FILENAME%$/ {getline; f=$0} /^%SHA256SUM%$/ {getline; print f "\t" $0}'
 )
-for f in "${new[@]}" "${resume[@]}" "${named[@]}"; do
-    sum=$(sha256sum "$work/$f" | cut -d' ' -f1)
-    logged "$f" "$sum" && continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$channel" "$f" "$sum" "${GITHUB_SHA:-local}" >>"$work/publish-log.tsv"
-    relog=$((relog + 1))
-done
 for f in "${named[@]}"; do note "$f is already published with these bytes; skipped"; done
 if ((${#new[@]} + ${#resume[@]} == 0)); then
     ((relog)) || { note "nothing new for $channel"; exit 0; }
@@ -186,10 +192,11 @@ done
 # Packages first (never replaced), then the databases that name them,
 # then the log.
 for f in "${new[@]}"; do
-    # A signature left by an earlier try without its package is replaced;
-    # the package itself is never replaced.
-    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f"
+    # A signature left by an earlier try without its package is replaced
+    # first (a stop between the two then leaves a signature that verifies
+    # for the retry); the package itself is never replaced.
     gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/$f.sig"
+    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f"
 done
 for f in "${resume[@]}"; do
     has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"

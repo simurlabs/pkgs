@@ -19,11 +19,12 @@ permissions:
   contents: read
 
 # A newer push to a pull request replaces its older build. Main's builds
-# all finish (Publish reads each one, and each plans only its own push), so
-# each gets a group of its own: a shared group would let a newer push
-# replace a pending older one and leave its recipes unbuilt.
+# run one at a time, in order; GitHub may still replace one waiting behind
+# another, so a main build plans every recipe the testing channel does not
+# hold yet (bin/changed --unpublished), and nothing a replaced build (or a
+# replaced Publish) would have carried is left behind.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('build-{0}', github.ref) || format('build-{0}', github.run_id) }}
+  group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -51,7 +52,13 @@ jobs:
           set -eu
           case $EVENT in
             pull_request) m=$(bin/changed "origin/$BASE_REF") ;;
-            push) m=$(bin/changed "$BEFORE" 2>/dev/null || bin/changed --all) ;;
+            push)
+              # What testing holds now (none before publishing starts).
+              . data/publish.conf
+              curl -fsSL -o channel.db.tar.gz \
+                "https://github.com/$GITHUB_REPO/releases/download/${RELEASE_PREFIX}testing/$REPO_NAME.db.tar.gz" ||
+                rm -f channel.db.tar.gz
+              m=$(bin/changed --unpublished channel.db.tar.gz "$BEFORE") ;;
             *) read -ra names <<<"$INPUT"; m=$(bin/changed "${names[@]}") ;;
           esac
           echo "matrix=$m" >>"$GITHUB_OUTPUT"

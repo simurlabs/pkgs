@@ -145,7 +145,9 @@ check_sources() {
                     ;;
                 *)
                     # bin/build copies only the recipe directory.
-                    if [[ $url == */* ]] || { [[ -e $dir/$url ]] && [[ $(realpath -- "$dir/$url") != "$(realpath -- "$dir")"/* ]]; }; then
+                    # ./x and sub/x are fine: what counts is where it resolves
+                    # (symlinks followed).
+                    if [[ $(realpath -m -- "$dir/$url") != "$(realpath -- "$dir")"/* ]]; then
                         fail "$name" "local source $url is outside the recipe directory"
                         continue
                     fi
