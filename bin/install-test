@@ -78,6 +78,9 @@ for p in "${files[@]}"; do
     if repo=$(pacman -Sp --print-format '%r/%n %v' "$pkg" 2>/dev/null) && [[ -n $repo ]]; then
         fail "the snapshot already carries $repo; a recipe here must not shadow it"
     fi
+    while read -r claim; do
+        [[ -n $claim ]] && fail "${claim%%:*}=${claim#*:}: the snapshot carries ${claim#*:}; a recipe here must not take it"
+    done < <(bsdtar -xOf "$p" .PKGINFO | snapshot_claims)
     if out=$(pacman -Qkk "$pkg" 2>&1); then
         say "- pacman -Qkk $pkg: clean"
     else

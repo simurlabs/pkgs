@@ -46,6 +46,11 @@ a separate step.
   `pkgrel`.
 - A channel only moves forward. Testing first; `Promote` (by hand) moves a
   package to stable after its testing signature verifies and it installs
-  cleanly on the snapshot.
-- Every publish appends a line to the channel's `publish-log.tsv`: time,
-  channel, file, sha256, commit.
+  cleanly on the snapshot. The files are checksummed and uploaded before
+  the install test runs, and only that exact set is signed into stable.
+- Every published file has one line in the channel's `publish-log.tsv`:
+  time, channel, file, sha256, commit. A retry adds a line a stopped
+  publish could not upload.
+- A channel's database is read from either of its two names; a channel
+  whose names disagree, or that has only part of its databases and log,
+  stops the publish (repair it by hand) rather than starting empty.

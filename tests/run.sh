@@ -181,6 +181,10 @@ run_case "upstream bump: refuses a git source pinned by commit" 1 "pinned by com
 run_case "upstream bump: sets pkgver and pkgrel=1" 0 "ok: 1 recipe" \
     "sed -i 's/^pkgrel=1/pkgrel=4/' $R/PKGBUILD; $stub" \
     bash -c 'PATH=$PWD/stub:$PATH "$0" bump hello 1.3.0 && grep -qx "pkgver=1.3.0" pkgbuilds/hello/PKGBUILD && grep -qx "pkgrel=1" pkgbuilds/hello/PKGBUILD && echo "ok: 1 recipe"' "$U"
+# shellcheck disable=SC2016  # expanded by the inner bash
+run_case "upstream bump: an indented assignment is moved" 0 "moved" \
+    "sed -i -e 's/^pkgver=/  pkgver=/' -e 's/^pkgrel=/\tpkgrel=/' $R/PKGBUILD; $stub" \
+    bash -c 'PATH=$PWD/stub:$PATH "$0" bump hello 1.3.0 && grep -qx "  pkgver=1.3.0" pkgbuilds/hello/PKGBUILD && grep -qxP "\tpkgrel=1" pkgbuilds/hello/PKGBUILD && echo moved' "$U"
 run_case "upstream bump: an assignment it cannot move fails" 1 "is not 1.3.0" \
     "sed -i 's/^pkgver=1.2.3/pkgver=\"1.2.3\" # quoted/' $R/PKGBUILD; sed -i 's/^pkgver=/ pkgver=/' $R/PKGBUILD; $stub" \
     env PATH="stub:$PATH" "$U" bump hello 1.3.0
@@ -188,8 +192,28 @@ got=$(bash -c 'source "$1/lib/common.sh"; tag_version "^v([0-9.]+)$" v1.4.2; tag
 unit "upstream: the first group of a whole-tag match is the version" "1.4.2" "$got"
 got=$(bash -c 'source "$1/lib/common.sh"; duration_seconds 08h; duration_seconds 2d' _ "$here")
 unit "upstream: min_release_age is decimal (08h)" $'28800\n172800' "$got"
-got=$(PKGS_CONTAINER_MARKERS="/nonexistent/.dockerenv" bash -c 'source "$1/lib/common.sh"; in_arch_container && echo yes || echo no' _ "$here")
-unit "a host (no container marker) is never treated as a build container" "no" "$got"
+if ((EUID != 0)); then
+    got=$(bash -c 'source "$1/lib/common.sh"; in_arch_container && echo yes || echo no' _ "$here")
+    unit "a non-root shell is never a build container" "no" "$got"
+fi
+got=$(sed -n '/^in_arch_container()/,/^}/p' "$here/lib/common.sh" | grep -c 'PKGS_\|\$[{]*[A-Z_]*MARKER' || true)
+unit "the container check cannot be redirected by the environment" "0" "$got"
+got=$(sed -n '/^in_arch_container()/,/^}/p' "$here/lib/common.sh" | grep -c '/.dockerenv\|/run/.containerenv')
+unit "the container check needs a container marker" "1" "$got"
+# Git tags are dated by their commit, so min_release_age holds for them too.
+up=$tmp/upstream-git && mkdir -p "$up" && (
+    cd "$up" && g() { git -c user.name=t -c user.email=t@t "$@"; } && git init -q &&
+        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" g commit -q --allow-empty -m old &&
+        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" g tag -a -m 1.3.0 v1.3.0 &&
+        g tag -a -m 1.4.0 v1.4.0 &&
+        g tag v1.5.0
+)
+# v1.3.0: annotated, tagged long ago -> proposed. v1.4.0: annotated today
+# on an old commit -> waits (the tag's date counts, not the commit's).
+# v1.5.0: lightweight, no date of its own -> never proposed by itself.
+run_case "upstream check: a git tag counts from its own date" 0 "hello 1.2.3 1.3.0" \
+    "jq --arg u 'file://$up' '.upstream = {type: \"git-tag\", url: \$u, version_regex: \"^v([0-9.]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json" \
+    "$here/bin/upstream" check
 if command -v bsdtar >/dev/null; then
     run_case "package: a sticky world-writable file is refused" 1 "writable by everyone" \
         "$mkpkg && chmod 1777 p/usr/bin/hello && $tarit" "$P" hello.pkg.tar.zst
@@ -197,6 +221,111 @@ fi
 rc=$tmp/repro && mkdir -p "$rc/a" "$rc/b" && echo x >"$rc/a/one.pkg.tar.zst" && cp "$rc/a/one.pkg.tar.zst" "$rc/b/" && echo y >"$rc/b/extra.pkg.tar.zst"
 st=0; out=$("$here/bin/repro-compare" "$rc/a" "$rc/b" 2>&1) || st=$?
 unit "repro: a package only the second build made is a difference" "1 yes" "$st $([[ $out == *extra.pkg.tar.zst* ]] && echo yes)"
+
+# Review round 2 (CodeRabbit on #1).
+# The run: script (a "run: |" block) of the workflow step with this name.
+wf_step() {
+    awk -v want="$2" '
+        run && /^[[:space:]]*$/ { print ""; next }
+        run { match($0, /^ */); if (RLENGTH < ind) exit; print substr($0, ind + 1); next }
+        !found && /^ *- name: / { n = $0; sub(/^ *- name: /, "", n); found = (n == want); next }
+        found && /^ *run: [|]$/ { run = 1; getline; match($0, /^ */); ind = RLENGTH; print substr($0, ind + 1) }
+    ' "$1"
+}
+# A stub command that logs its arguments to $STUBLOG and exits with $2.
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+stub_cmd() { printf '#!/bin/sh\necho "%s $*" >>"$STUBLOG"\nexit %s\n' "$1" "${2:-0}" >"$3/$1" && chmod +x "$3/$1"; }
+# Upstream: whatever way a bump ends, the recipe goes back to root.
+uw=$tmp/upstream-wf && mkdir -p "$uw/stub" "$uw/repo/bin" "$uw/repo/pkgbuilds/hello"
+for c in useradd chown; do stub_cmd "$c" 0 "$uw/stub"; done
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
+printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw/stub/git"
+printf '#!/bin/sh\ncase "$*" in "pr list"*) echo 0;; esac\nexit 0\n' >"$uw/stub/gh"
+printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$uw/stub/runuser"
+printf '#!/bin/sh\ncase "$1" in check) echo "hello 1.2.3 1.3.0";; bump) echo "updpkgsums failed" >&2; exit 1;; esac\n' >"$uw/repo/bin/upstream"
+echo '{"auto_merge": false}' >"$uw/repo/pkgbuilds/hello/meta.json"
+}
+chmod +x "$uw"/stub/* "$uw/repo/bin/upstream"
+wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw/step.sh"
+st=0; (cd "$uw/repo" && STUBLOG=$uw/log PATH="$uw/stub:$PATH" bash -e "$uw/step.sh" >/dev/null 2>&1) || st=$?
+unit "upstream workflow: a failed bump hands the recipe back to root" "1 chown -R root: pkgbuilds/hello" \
+    "$st $(grep '^chown ' "$uw/log" | tail -n1)"
+
+# bin/publish against a release kept in a directory (tests/stubs/publish).
+if command -v bsdtar >/dev/null; then
+    pw=$tmp/publish
+    # pkg NAME VERSION: a package file in $pw/in, printed.
+    pkg() {
+        local d=$pw/in/$1-$2 f=$pw/in/$1-$2-x86_64.pkg.tar.zst
+        mkdir -p "$d" && printf 'pkgname = %s\npkgver = %s\n' "$1" "$2" >"$d/.PKGINFO"
+        bsdtar -cf "$f" --zstd -C "$d" .PKGINFO && echo "$f"
+    }
+    # pub RELEASE FILE...: bin/publish testing, its status and output.
+    pub() {
+        local rel=$1
+        shift
+        REL=$rel KEY_FPR=$(printf 'A%.0s' {1..40}) PATH="$here/tests/stubs/publish:$PATH" \
+            "$here/bin/publish" testing "$@" 2>&1
+    }
+    # tree_sums DIR: every file's name and checksum (the test container has no diff).
+    tree_sums() { (cd "$1" && sha256sum -- * | sort); }
+    # names RELEASE: the package names its database holds.
+    names() { tar -xzOf "$1/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%NAME%$/{n;p}' | sort | xargs; }
+    mkdir -p "$pw/in"
+    a=$(pkg alpha 1.0-1) b=$(pkg beta 1.0-1)
+
+    # The publish job's container has no diffutils (no cmp, no diff).
+    unit "publish: compares bytes without diffutils" "0" "$(grep -cwE 'cmp|diff' "$here/bin/publish")"
+
+    # The database and its signature went up, the log did not: a retry
+    # writes the log, and a second retry does not write it twice.
+    rel=$pw/log-repair
+    st=0; GH_FAIL_UPLOAD=publish-log.tsv pub "$rel" "$a" >/dev/null || st=$?
+    st2=0; pub "$rel" "$a" >/dev/null || st2=$?
+    pub "$rel" "$a" >/dev/null || st2=$?
+    unit "publish: a retry writes a log the first publish could not upload" "1 0 1" \
+        "$st $st2 $(grep -c "alpha-1.0-1-x86_64.pkg.tar.zst" "$rel/publish-log.tsv" 2>/dev/null)"
+
+    # Only the fixed-name database is there: it is what the channel has.
+    rel=$pw/fixed-name
+    pub "$rel" "$a" >/dev/null
+    rm "$rel/simurvan-pkgs.db.tar.gz" "$rel/simurvan-pkgs.db.tar.gz.sig"
+    st=0; pub "$rel" "$b" >/dev/null || st=$?
+    unit "publish: the database is read from its fixed name when the .tar.gz is gone" "0 alpha beta" \
+        "$st $(names "$rel")"
+
+    # The two names of the database disagree: nothing is published.
+    rel=$pw/disagree
+    pub "$rel" "$a" >/dev/null
+    cp -a "$rel" "$pw/disagree-before"
+    printf 'other\n' >"$rel/simurvan-pkgs.db" && printf 'sig %s\n' "$(sha256sum <"$rel/simurvan-pkgs.db" | cut -d' ' -f1)" >"$rel/simurvan-pkgs.db.sig"
+    cp -a "$rel/simurvan-pkgs.db" "$rel/simurvan-pkgs.db.sig" "$pw/disagree-before/"
+    st=0; out=$(pub "$rel" "$b") || st=$?
+    unit "publish: a channel whose two database names disagree is refused, unchanged" "1 refused unchanged" \
+        "$st $([[ $out == *"do not match"* ]] && echo refused) $([[ $(tree_sums "$rel") == "$(tree_sums "$pw/disagree-before")" ]] && echo unchanged)"
+fi
+
+# Promote: the set fetched before the install test is what is published.
+if command -v bsdtar >/dev/null; then
+    V=$here/bin/promote-verify
+    fetched='mkdir -p promote/p && printf "pkgname = hello\npkgver = 1.0-1\n" >promote/p/.PKGINFO && bsdtar -cf promote/hello-1.0-1-x86_64.pkg.tar.zst --zstd -C promote/p .PKGINFO && rm -r promote/p && echo sig >promote/hello-1.0-1-x86_64.pkg.tar.zst.sig && (cd promote && sha256sum hello-1.0-1-x86_64.pkg.tar.zst hello-1.0-1-x86_64.pkg.tar.zst.sig >hello.sha256)'
+    run_case "promote: the fetched set passes" 0 "promote/hello-1.0-1-x86_64.pkg.tar.zst" "$fetched" "$V" promote hello
+    run_case "promote: a package added after the fetch is refused" 1 "was not fetched" \
+        "$fetched && cp promote/hello-1.0-1-x86_64.pkg.tar.zst promote/evil-1.0-1-x86_64.pkg.tar.zst" "$V" promote hello
+    run_case "promote: changed bytes are refused" 1 "checksum" \
+        "$fetched && echo x >>promote/hello-1.0-1-x86_64.pkg.tar.zst" "$V" promote hello
+    run_case "promote: a name with no manifest is refused" 1 "no manifest" "$fetched" "$V" promote hello other
+    run_case "promote: a manifest of another package is refused" 1 "is not hello" \
+        "$fetched && mkdir -p q && printf 'pkgname = other\npkgver = 1.0-1\n' >q/.PKGINFO && bsdtar -cf promote/hello-1.0-1-x86_64.pkg.tar.zst --zstd -C q .PKGINFO && (cd promote && sha256sum hello-1.0-1-x86_64.pkg.tar.zst hello-1.0-1-x86_64.pkg.tar.zst.sig >hello.sha256)" \
+        "$V" promote hello
+fi
+pf=$here/.github/workflows/promote.yml
+up=$(grep -n 'actions/upload-artifact' "$pf" | cut -d: -f1 | head -n1)
+it=$(grep -n 'bin/install-test' "$pf" | cut -d: -f1 | head -n1)
+unit "promote workflow: the fetched files are uploaded before the install test runs" "yes" "$( ((up < it)) && echo yes)"
+# shellcheck disable=SC2016  # a literal string in the workflow
+unit "promote workflow: the publish job publishes only the verified set" "1" "$(grep -cF 'bin/promote-verify promote "${names[@]}"' "$pf")"
 
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
@@ -209,6 +338,76 @@ for wf in "$here"/.github/workflows/*.yml; do
         fi
     done < <(grep -oE 'archlinux:[^ "]+' "$wf" || true)
 done
+
+# Review round 3 (Greptile on #1 and #2).
+if command -v bsdtar >/dev/null; then
+    # A retried older publish never moves the channel back: alpha 1.0 was
+    # uploaded, 2.0 published after it, then the 1.0 run is run again.
+    rel=$pw/no-back
+    a2=$(pkg alpha 2.0-1)
+    pub "$rel" "$a" >/dev/null
+    pub "$rel" "$a2" >/dev/null
+    st=0; pub "$rel" "$a" >/dev/null || st=$?
+    ver=$(tar -xzOf "$rel/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%VERSION%$/{n;p}' | xargs)
+    unit "publish: a retried older publish is refused and the channel keeps the newer version" "1 2.0-1" "$st $ver"
+    # ...while a retry of the version the channel has still passes.
+    st=0; pub "$rel" "$a2" >/dev/null || st=$?
+    unit "publish: a retry of the channel's own version still passes" "0" "$st"
+
+    # Payload paths written with a leading ./ are checked like any other.
+    run_case "package: ./usr/local refused" 1 "must not install to" \
+        "$mkpkg && mkdir -p p/usr/local && : >p/usr/local/x && bsdtar --uid 0 --gid 0 --uname root --gname root -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .BUILDINFO .MTREE ./usr" \
+        "$P" hello.pkg.tar.zst
+fi
+# is_elf knows a real ELF file (every program and library gets ldd -r).
+elf=$(command -v bash)
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; is_elf "$2" && echo elf || echo not' _ "$here" "$elf")
+unit "is_elf: a real ELF program is an ELF file" "elf" "$got"
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; is_elf "$2" && echo elf || echo not' _ "$here" "$here/README.md")
+unit "is_elf: a text file is not" "not" "$got"
+# The install test refuses a provides= or replaces= on a name the snapshot
+# carries (gnupg, bash, ...), not only the reserved list.
+sc=$tmp/claims && mkdir -p "$sc/stub"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\nfor a; do n=$a; done\ncase "$n" in gnupg|bash) echo "core/$n"; exit 0;; esac\nexit 1\n' >"$sc/stub/pacman" && chmod +x "$sc/stub/pacman"
+pkginfo=$'pkgname = hello\nprovides = hello-cli\nreplaces = gnupg\nprovides = bash>=5'
+got=$(PATH="$sc/stub:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; snapshot_claims <<<"$2"' _ "$here" "$pkginfo" | xargs)
+unit "install test: provides/replaces on snapshot names are found" "replaces:gnupg provides:bash" "$got"
+got=$(PATH="$sc/stub:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; snapshot_claims <<<"$2"' _ "$here" $'pkgname = hello\nprovides = hello-cli' | xargs)
+unit "install test: a name of its own is no claim" "" "$got"
+unit "install test: the claims check runs on every package" "1" "$(grep -c 'snapshot_claims' "$here/bin/install-test")"
+# Upstream: the unprivileged bump gets no token at all, and the checkout
+# leaves none in .git/config.
+uw2=$tmp/upstream-wf2 && mkdir -p "$uw2/stub" "$uw2/repo/bin" "$uw2/repo/pkgbuilds/hello"
+for c in useradd chown; do stub_cmd "$c" 0 "$uw2/stub"; done
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
+printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw2/stub/git"
+printf '#!/bin/sh\ncase "$*" in "pr list"*) echo 0;; esac\nexit 0\n' >"$uw2/stub/gh"
+printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$uw2/stub/runuser"
+printf '#!/bin/sh\ncase "$1" in check) echo "hello 1.2.3 1.3.0";; bump) echo "bump-env GH=${GH_TOKEN-} GITHUB=${GITHUB_TOKEN-}" >>"%s";; esac\n' "$uw2/log" >"$uw2/repo/bin/upstream"
+echo '{"auto_merge": false}' >"$uw2/repo/pkgbuilds/hello/meta.json"
+}
+chmod +x "$uw2"/stub/* "$uw2/repo/bin/upstream"
+wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw2/step.sh"
+fake=not-a-real-token
+(cd "$uw2/repo" && export GH_TOKEN=$fake GITHUB_TOKEN=$fake STUBLOG=$uw2/log PATH="$uw2/stub:$PATH" && bash -e "$uw2/step.sh" >/dev/null 2>&1) || true
+unit "upstream workflow: the bump sees no token" "bump-env GH= GITHUB=" "$(grep '^bump-env' "$uw2/log")"
+unit "upstream workflow: the push still carries the token, by header" "1" "$(grep -c '^git -c http.https://github.com/.extraheader=AUTHORIZATION: basic .* push' "$uw2/log")"
+uf=$here/.github/workflows/upstream.yml
+unit "upstream workflow: every checkout leaves no token in .git/config" "$(grep -c 'uses: actions/checkout' "$uf")" "$(grep -c 'persist-credentials: false' "$uf")"
+# SBOM: .BUILDINFO format 2 writes installed = NAME-VERSION-REL-ARCH
+# (pacman's own builds do), so the name keeps every dash before the version.
+if command -v bsdtar >/dev/null; then
+    sb=$tmp/sbom && mkdir -p "$sb/p" "$sb/r"
+    printf 'pkgname = hello\npkgver = 1.2.3-1\n' >"$sb/p/.PKGINFO"
+    printf 'format = 2\nbuilddate = 1\ninstalled = python-foo-bar-1.2-1-any\ninstalled = archlinux-keyring-20261204-1-any\n' >"$sb/p/.BUILDINFO"
+    bsdtar -cf "$sb/hello.pkg.tar.zst" --zstd -C "$sb/p" .PKGINFO .BUILDINFO
+    good_recipe "$sb/r"
+    got=$(PKGS_ROOT=$sb/r "$here/bin/sbom" --license MIT "$sb/hello.pkg.tar.zst" "$sb/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '[.packages[] | select(.SPDXID | startswith("SPDXRef-Build-")) | "\(.name) \(.versionInfo)"] | join(", ")')
+    unit "sbom: build tools named from format-2 .BUILDINFO" "python-foo-bar 1.2-1, archlinux-keyring 20261204-1" "$got"
+fi
 
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then

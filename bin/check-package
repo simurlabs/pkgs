@@ -27,6 +27,8 @@ for p in "$@"; do
     done
     # mode links owner group size month day time path
     while read -r mode _ owner group _ _ _ _ path; do
+        # ./usr/x installs to /usr/x: check the path it installs to.
+        while [[ $path == ./* ]]; do path=${path#./}; done
         [[ $path == .PKGINFO || $path == .BUILDINFO || $path == .MTREE || $path == .INSTALL ]] && continue
         [[ $owner == root && $group == root ]] || fail "$f" "$path is owned by $owner:$group, not root:root"
         [[ ${mode:3:1} == [sS] || ${mode:6:1} == [sS] ]] && fail "$f" "$path is setuid or setgid ($mode)"

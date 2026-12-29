@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# vercmp for tests/run.sh (sort -V is close enough for the tests' versions).
+if [[ $1 == "$2" ]]; then echo 0
+elif [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1) == "$1" ]]; then echo -1
+else echo 1; fi

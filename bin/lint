@@ -9,7 +9,7 @@ shopt -s nullglob
 tools=$(cd "$1" && pwd)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-scripts=(bin/* lib/*.sh tests/*.sh)
+scripts=(bin/* lib/*.sh tests/*.sh tests/stubs/*/*)
 recipes=(pkgbuilds/*/PKGBUILD data/templates/*.PKGBUILD)
 "$tools/shellcheck" -x -P SCRIPTDIR "${scripts[@]}"
 # Recipes: makepkg's own variables are set from outside the file.

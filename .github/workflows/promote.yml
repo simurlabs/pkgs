@@ -52,22 +52,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The package and its checksums leave the job before anything from
+      # it runs: a root scriptlet in the install test cannot change what
+      # is published (the publish job checks the exact set,
+      # bin/promote-verify).
       - name: Fetch from testing
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ matrix.name }}
         run: |
           set -eu
-          bin/promote-fetch promote "$NAME" >files.txt
-          mapfile -t files <files.txt
-          [ ${#files[@]} -eq 1 ]
-          bin/install-test "$NAME" "${files[0]}"
+          bin/promote-fetch promote "$NAME" >"$RUNNER_TEMP/files.txt"
+          bin/promote-verify promote "$NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: promote-${{ matrix.name }}
           path: promote/
           if-no-files-found: error
           retention-days: 3
+      - name: Install test
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -eu
+          mapfile -t files <"$RUNNER_TEMP/files.txt"
+          [ ${#files[@]} -eq 1 ]
+          bin/install-test "$NAME" "${files[0]}"
 
   publish:
     name: Sign into stable
@@ -106,14 +116,18 @@ jobs:
           KEY: ${{ secrets.PKGS_SIGNING_KEY }}
           KEY_FPR: ${{ vars.PKGS_SIGNING_KEY_FPR }}
           GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ inputs.packages }}
         run: |
           set -eu
           shopt -s nullglob
           GNUPGHOME=$(mktemp -d)
           export GNUPGHOME
           printf '%s\n' "$KEY" | gpg --batch --import
-          files=(promote/*.pkg.tar.zst)
-          [ ${#files[@]} -gt 0 ]
+          read -ra names <<<"$PACKAGES"
+          # Exactly the files each test job fetched, unchanged.
+          bin/promote-verify promote "${names[@]}" >"$RUNNER_TEMP/files.txt"
+          mapfile -t files <"$RUNNER_TEMP/files.txt"
+          [ ${#files[@]} -eq ${#names[@]} ]
           for f in "${files[@]}"; do
             gpg --batch --verify "$f.sig" "$f"
           done

@@ -71,11 +71,7 @@ source "$PKGS_TOOLS/data/build.conf"
 # must never happen to a real machine, even one running Arch as root.
 in_arch_container() {
     [[ -f /etc/arch-release ]] && ((EUID == 0)) || return 1
-    local m
-    for m in ${PKGS_CONTAINER_MARKERS:-/.dockerenv /run/.containerenv}; do
-        [[ -e $m ]] && return 0
-    done
-    return 1
+    [[ -e /.dockerenv || -e /run/.containerenv ]]
 }
 
 # Point pacman at the snapshot day and move this container to it. Runs in
@@ -112,6 +108,29 @@ pacman_install() {
 # Is this file an ELF object? (no `file` needed)
 is_elf() {
     [[ -f $1 && ! -L $1 ]] && [[ $(head -c4 -- "$1" 2>/dev/null | od -An -c | tr -d ' ') == '177ELF' ]]
+}
+
+# provides= and replaces= entries of a package (its .PKGINFO on stdin) that
+# name a package the snapshot's repositories carry, as FIELD:NAME. A recipe
+# here may add names, never take one the base system already answers to:
+# replaces=(gnupg) would swap every machine's gnupg on the next pacman -Syu.
+snapshot_claims() {
+    local key value name own=""
+    local -a claims=()
+    while IFS= read -r line; do
+        key=${line%% = *} value=${line#* = }
+        case $key in
+            pkgname) own=$value ;;
+            provides | replaces) claims+=("$key:${value%%[<>=]*}") ;;
+        esac
+    done
+    for c in "${claims[@]}"; do
+        name=${c#*:}
+        [[ -n $name && $name != "$own" ]] || continue
+        if pacman -Sp --print-format '%r/%n' "$name" >/dev/null 2>&1; then
+            printf '%s\n' "$c"
+        fi
+    done
 }
 
 # The Arch container image leaves out man pages, docs and locales
