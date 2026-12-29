@@ -59,14 +59,18 @@ jobs:
               fi
             else
               git checkout -q -B "$branch" origin/main
+              # The unprivileged bump owns the recipe only while it runs:
+              # it goes back to root however the bump ends.
               chown -R bump: "pkgbuilds/$name"
-              if ! runuser -u bump -- env GITHUB_TOKEN= bin/upstream bump "$name" "$new"; then
+              bumped=0
+              runuser -u bump -- env GITHUB_TOKEN= bin/upstream bump "$name" "$new" || bumped=$?
+              chown -R root: "pkgbuilds/$name"
+              if [ "$bumped" != 0 ]; then
                 echo "::error::bump of $name to $new failed"
                 git checkout -q -f origin/main && git clean -qfd "pkgbuilds/$name"
                 status=1
                 continue
               fi
-              chown -R root: "pkgbuilds/$name"
               git add "pkgbuilds/$name"
               if ! { git commit -qm "$name: $old -> $new" && git push -q origin "$branch"; }; then
                 status=1; git checkout -q -f origin/main; continue

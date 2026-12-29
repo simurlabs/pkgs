@@ -223,24 +223,31 @@ st=0; out=$("$here/bin/repro-compare" "$rc/a" "$rc/b" 2>&1) || st=$?
 unit "repro: a package only the second build made is a difference" "1 yes" "$st $([[ $out == *extra.pkg.tar.zst* ]] && echo yes)"
 
 # Review round 2 (CodeRabbit on #1).
-# The run: script of one workflow step, by job id and step name.
+# The run: script (a "run: |" block) of the workflow step with this name.
 wf_step() {
-    python3 -c 'import sys, yaml
-w = yaml.safe_load(open(sys.argv[1]))
-print(next(s["run"] for s in w["jobs"][sys.argv[2]]["steps"] if s.get("name") == sys.argv[3]))' "$@"
+    awk -v want="$2" '
+        run && /^[[:space:]]*$/ { print ""; next }
+        run { match($0, /^ */); if (RLENGTH < ind) exit; print substr($0, ind + 1); next }
+        !found && /^ *- name: / { n = $0; sub(/^ *- name: /, "", n); found = (n == want); next }
+        found && /^ *run: [|]$/ { run = 1; getline; match($0, /^ */); ind = RLENGTH; print substr($0, ind + 1) }
+    ' "$1"
 }
 # A stub command that logs its arguments to $STUBLOG and exits with $2.
+# shellcheck disable=SC2016  # the stubs expand their own arguments
 stub_cmd() { printf '#!/bin/sh\necho "%s $*" >>"$STUBLOG"\nexit %s\n' "$1" "${2:-0}" >"$3/$1" && chmod +x "$3/$1"; }
 # Upstream: whatever way a bump ends, the recipe goes back to root.
 uw=$tmp/upstream-wf && mkdir -p "$uw/stub" "$uw/repo/bin" "$uw/repo/pkgbuilds/hello"
 for c in useradd chown; do stub_cmd "$c" 0 "$uw/stub"; done
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
 printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw/stub/git"
 printf '#!/bin/sh\ncase "$*" in "pr list"*) echo 0;; esac\nexit 0\n' >"$uw/stub/gh"
 printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$uw/stub/runuser"
 printf '#!/bin/sh\ncase "$1" in check) echo "hello 1.2.3 1.3.0";; bump) echo "updpkgsums failed" >&2; exit 1;; esac\n' >"$uw/repo/bin/upstream"
 echo '{"auto_merge": false}' >"$uw/repo/pkgbuilds/hello/meta.json"
+}
 chmod +x "$uw"/stub/* "$uw/repo/bin/upstream"
-wf_step "$here/.github/workflows/upstream.yml" watch "One pull request per package" >"$uw/step.sh"
+wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw/step.sh"
 st=0; (cd "$uw/repo" && STUBLOG=$uw/log PATH="$uw/stub:$PATH" bash -e "$uw/step.sh" >/dev/null 2>&1) || st=$?
 unit "upstream workflow: a failed bump hands the recipe back to root" "1 chown -R root: pkgbuilds/hello" \
     "$st $(grep '^chown ' "$uw/log" | tail -n1)"
