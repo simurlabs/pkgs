@@ -15,14 +15,17 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 names=()
 if [[ $1 == --all ]]; then
     mapfile -t names < <(list_recipes)
-elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null; then
-    files=$(git -C "$PKGS_ROOT" diff --name-only "$1"...HEAD)
+elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1; then
+    files=$(git -C "$PKGS_ROOT" diff --name-only "$1"...HEAD) || die "cannot compare with $1"
     if grep -qE '^(bin|lib|data)/' <<<"$files"; then
         mapfile -t names < <(list_recipes)
     else
         mapfile -t names < <(grep -E '^pkgbuilds/[^/]+/' <<<"$files" | cut -d/ -f2 | sort -u)
     fi
 else
+    for n in "$@"; do
+        [[ -f $PKGS_ROOT/pkgbuilds/$n/PKGBUILD ]] || die "'$n' is neither a commit nor a recipe"
+    done
     names=("$@")
 fi
 
@@ -30,10 +33,13 @@ out=()
 for name in "${names[@]}"; do
     dir=$PKGS_ROOT/pkgbuilds/$name
     [[ -f $dir/PKGBUILD ]] || continue # removed in this change
+    json=$(recipe_json "$dir") || die "pkgbuilds/$name/PKGBUILD could not be read"
+    archs=$(jq -r '.arch[]' <<<"$json") || die "pkgbuilds/$name: no arch list"
     while read -r a; do
+        [[ -n $a ]] || continue
         [[ $a == any ]] && a=x86_64
         out+=("$(jq -cn --arg n "$name" --arg a "$a" '{name: $n, arch: $a}')")
-    done < <(recipe_json "$dir" | jq -r '.arch[]')
+    done <<<"$archs"
 done
 if ((${#out[@]})); then
     printf '%s\n' "${out[@]}" | jq -cs 'unique'

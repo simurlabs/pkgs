@@ -28,9 +28,16 @@ jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
     --arg license "$license" --arg sha "$sha" --arg created "$created" \
     --argjson recipe "$json" --arg installed "$installed" '
   def spdxid: gsub("[^A-Za-z0-9.-]"; "-");
-  ($recipe.source + $recipe.source_x86_64) as $src
-  | ($recipe.sha256sums + $recipe.sha256sums_x86_64) as $sums
-  | [range(0; $src | length) | {i: ., s: $src[.], h: ($sums[.] // "")}] as $sources
+  # Each source group with its own checksum list, so a checksum is never
+  # paired with a source of another group.
+  def group($s):
+    $recipe["source" + $s] as $src
+    | (if ($recipe["sha256sums" + $s] | length) > 0 then {alg: "SHA256", sums: $recipe["sha256sums" + $s]}
+       elif ($recipe["sha512sums" + $s] | length) > 0 then {alg: "SHA512", sums: $recipe["sha512sums" + $s]}
+       elif ($recipe["b2sums" + $s] | length) > 0 then {alg: "BLAKE2b-512", sums: $recipe["b2sums" + $s]}
+       else {alg: "", sums: []} end) as $c
+    | [range(0; $src | length) | {s: $src[.], alg: $c.alg, h: ($c.sums[.] // "")}];
+  ((group("") + group("_x86_64")) | to_entries | map(.value + {i: .key})) as $sources
   | ($installed | split("\n") | map(select(length > 0))) as $tools
   | {
       spdxVersion: "SPDX-2.3",
@@ -51,7 +58,7 @@ jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
             downloadLocation: (if (.s | split("::")[-1] | test("://")) then (.s | split("::")[-1]) else "NOASSERTION" end),
             filesAnalyzed: false, licenseConcluded: "NOASSERTION", licenseDeclared: "NOASSERTION",
             copyrightText: "NOASSERTION",
-            checksums: (if (.h | test("^[0-9a-f]{64}$")) then [{algorithm: "SHA256", checksumValue: .h}] else [] end)}]
+            checksums: (if (.alg != "" and (.h | test("^[0-9a-f]+$"))) then [{algorithm: .alg, checksumValue: .h}] else [] end)}]
         + [$tools | to_entries[] | {
             SPDXID: "SPDXRef-Build-\(.key)-\(.value | spdxid)",
             name: (.value | sub("-[^-]+-[^-]+-[^-]+$"; "")),

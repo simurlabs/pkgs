@@ -65,6 +65,8 @@ check_meta() {
             re=$(jq -r '.upstream.version_regex // ""' "$meta")
             [[ $re == ^*\$ ]] || fail "$name" "upstream.version_regex must match the whole tag: start with ^ and end with \$"
             [[ $re == *"("*")"* ]] || fail "$name" "upstream.version_regex needs one group that captures the version"
+            jq -n --arg re "$re" '"" | test($re)' >/dev/null 2>&1 ||
+                fail "$name" "upstream.version_regex does not compile (jq regex)"
             if [[ $type == github-release ]]; then
                 jq -e '.upstream.repo | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")' "$meta" >/dev/null 2>&1 ||
                     fail "$name" "upstream.repo must be OWNER/NAME on GitHub"
@@ -87,6 +89,8 @@ check_meta() {
         fail "$name" "auto_merge must be true or false"
     jq -e '(.reproducible // false) | type == "boolean"' "$meta" >/dev/null ||
         fail "$name" "reproducible must be true or false"
+    jq -e '(.bundled_libraries // false) | type == "boolean"' "$meta" >/dev/null ||
+        fail "$name" "bundled_libraries must be true or false"
     jq -e '(.rebuild_on // []) | type == "array" and all(type == "string")' "$meta" >/dev/null ||
         fail "$name" "rebuild_on must be a list of package names"
 }
@@ -228,10 +232,10 @@ for name in "${targets[@]}"; do
         while read -r dep; do
             [[ -n $dep ]] || continue
             b=$(bare "$dep")
-            if jq -e --arg b "$b" '[.pkgname[], (.provides[] | sub("[<>=:].*$"; ""))] | index($b)' <<<"${J[$other]}" >/dev/null; then
-                fail "$name" "'$b' is already built or provided by pkgbuilds/$other"
+            if jq -e --arg b "$b" '[.pkgname[], ((.provides[], .replaces[]) | sub("[<>=:].*$"; ""))] | index($b)' <<<"${J[$other]}" >/dev/null; then
+                fail "$name" "'$b' is already built, provided or replaced by pkgbuilds/$other"
             fi
-        done < <(jq -r '.pkgname[], .provides[]' <<<"$json")
+        done < <(jq -r '.pkgname[], .provides[], .replaces[]' <<<"$json")
     done
 done
 

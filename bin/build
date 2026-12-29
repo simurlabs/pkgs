@@ -54,9 +54,15 @@ fi
 # --- inside the container -------------------------------------------------
 use_snapshot
 pacman_install base-devel git jq
-"$PKGS_ROOT/bin/check" "$name"
+"$PKGS_TOOLS/bin/check" "$name"
 json=$(recipe_json "$dir")
 id builder >/dev/null 2>&1 || useradd -m builder
+# The upstream keys a recipe names, from keys/pgp only (never a keyserver),
+# into the keyring makepkg checks signatures with.
+while read -r fpr; do
+    [[ -n $fpr ]] || continue
+    runuser -u builder -- gpg --batch --quiet --import <"$PKGS_ROOT/keys/pgp/$fpr.asc"
+done < <(recipe_json "$dir" | jq -r '.validpgpkeys[]')
 
 # Build dependencies, from the snapshot.
 mapfile -t deps < <(jq -r '.depends[], .makedepends[], .checkdepends[]' <<<"$json")
@@ -71,10 +77,12 @@ OPTIONS=(strip docs !libtool !staticlibs emptydirs zipman purge !debug lto)
 PKGEXT='.pkg.tar.zst'
 CONF
 
-# One time for every build of this recipe: the last commit that touched it.
+# One time for every build of this recipe: the last commit that changed
+# what it builds. meta.json is left out (a metadata edit needs no version
+# bump, so it must not change the package's bytes either; bin/check-bump).
 if [[ -z ${SOURCE_DATE_EPOCH-} ]]; then
     git config --global --add safe.directory "$PKGS_ROOT" 2>/dev/null || true
-    SOURCE_DATE_EPOCH=$(git -C "$PKGS_ROOT" log -1 --format=%ct -- "pkgbuilds/$name" 2>/dev/null || true)
+    SOURCE_DATE_EPOCH=$(git -C "$PKGS_ROOT" log -1 --format=%ct -- "pkgbuilds/$name" ":!pkgbuilds/$name/meta.json" 2>/dev/null || true)
     [[ -n $SOURCE_DATE_EPOCH ]] || SOURCE_DATE_EPOCH=$(stat -c %Y "$dir/PKGBUILD")
 fi
 export SOURCE_DATE_EPOCH
@@ -106,21 +114,21 @@ build_once() {
 first=$(build_once 1)
 pkgs=("$first"/*.pkg.tar.zst)
 ((${#pkgs[@]})) || die "makepkg made no package"
-"$PKGS_ROOT/bin/check-package" "${pkgs[@]}"
+"$PKGS_TOOLS/bin/check-package" "${pkgs[@]}"
 
 license=$(jq -r '.license' "$dir/meta.json")
 for p in "${pkgs[@]}"; do
     f=${p##*/}
     cp "$p" "$out/$f"
     bsdtar -xOf "$p" .BUILDINFO >"$out/$f.BUILDINFO"
-    "$PKGS_ROOT/bin/sbom" --license "$license" "$p" "$dir" >"$out/$f.spdx.json"
+    "$PKGS_TOOLS/bin/sbom" --license "$license" "$p" "$dir" >"$out/$f.spdx.json"
     note "built $f ($(du -h "$p" | cut -f1))"
 done
 
 if [[ $twice == yes ]]; then
     second=$(build_once 2)
     report=$out/$name.repro.md
-    if "$PKGS_ROOT/bin/repro-compare" "$first" "$second" >"$report"; then
+    if "$PKGS_TOOLS/bin/repro-compare" "$first" "$second" >"$report"; then
         same=yes
     else
         same=no

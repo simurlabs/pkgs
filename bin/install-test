@@ -8,8 +8,11 @@
 #      symbol of a program itself fails (it would not start); one of a
 #      library is reported (plugins often take symbols from the program
 #      that loads them), whether ldd met it checking the library or a
-#      program that loads it. Libraries the package bundles are on the search path, as the
-#      package's own launcher sets them. meta.json "ldd_ignore" may name
+#      program that loads it. Only a package whose meta.json says
+#      "bundled_libraries": true (its launcher puts its own library
+#      folders on the search path, as an AppImage's AppRun does) is checked
+#      with those folders on LD_LIBRARY_PATH; any other package is checked
+#      as the system loads it. meta.json "ldd_ignore" may name
 #      paths (globs) to leave out, each with a reason;
 #   4. meta.json "smoke", when set, runs as an ordinary user (for example
 #      ["goose", "--version"]);
@@ -87,14 +90,21 @@ for p in "${files[@]}"; do
     for f in "${owned[@]}"; do
         [[ $f == *.so || $f == *.so.* ]] && [[ -f $f ]] && libdirs[${f%/*}]=1
     done
-    libpath=$(IFS=:; printf '%s' "${!libdirs[*]}")
+    libpath=""
+    if jq -e '.bundled_libraries == true' "$meta" >/dev/null; then
+        libpath=$(IFS=:; printf '%s' "${!libdirs[*]}")
+    fi
     unset libdirs
     elves=0 missing=0 undefined=0
     for f in "${owned[@]}"; do
         is_elf "$f" || continue
         ignored "$f" && continue
         elves=$((elves + 1))
-        lout=$(LD_LIBRARY_PATH=$libpath ldd -r "$f" 2>&1 || true)
+        if [[ -n $libpath ]]; then
+            lout=$(LD_LIBRARY_PATH=$libpath ldd -r "$f" 2>&1 || true)
+        else
+            lout=$(ldd -r "$f" 2>&1 || true)
+        fi
         [[ $lout == *"not a dynamic executable"* || $lout == *"statically linked"* ]] && continue
         if grep -q 'not found' <<<"$lout"; then
             missing=$((missing + 1))

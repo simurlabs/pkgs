@@ -37,25 +37,49 @@ jobs:
           GH_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
           GITHUB_TOKEN: ${{ secrets.PKGS_BOT_TOKEN || github.token }}
         run: |
-          set -eu
+          set -u
           useradd -m bump
           git config --global user.name "Simurvan upstream watcher"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bin/upstream check | while read -r name old new; do
+          # Every recipe is checked; one that cannot be read fails the run
+          # at the end, after the others got their pull requests.
+          status=0
+          bin/upstream check >updates.txt || status=1
+          while read -r name old new; do
+            [ -n "$name" ] || continue
             branch="upstream/$name-$new"
+            open=$(gh pr list --head "$branch" --state open --json number -q 'length') || { status=1; continue; }
+            if [ "$open" != 0 ]; then
+              echo "$branch already has an open pull request"; continue
+            fi
             if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-              echo "$branch is already open"; continue
+              # Pushed by a run that stopped before its pull request.
+              if ! { git fetch -q origin "$branch" && git checkout -q -B "$branch" FETCH_HEAD; }; then
+                status=1; continue
+              fi
+            else
+              git checkout -q -B "$branch" origin/main
+              chown -R bump: "pkgbuilds/$name"
+              if ! runuser -u bump -- env GITHUB_TOKEN= bin/upstream bump "$name" "$new"; then
+                echo "::error::bump of $name to $new failed"
+                git checkout -q -f origin/main && git clean -qfd "pkgbuilds/$name"
+                status=1
+                continue
+              fi
+              chown -R root: "pkgbuilds/$name"
+              git add "pkgbuilds/$name"
+              if ! { git commit -qm "$name: $old -> $new" && git push -q origin "$branch"; }; then
+                status=1; git checkout -q -f origin/main; continue
+              fi
             fi
-            git checkout -q -B "$branch" origin/main
-            chown -R bump: "pkgbuilds/$name"
-            runuser -u bump -- env GITHUB_TOKEN= bin/upstream bump "$name" "$new"
-            chown -R root: "pkgbuilds/$name"
-            git add "pkgbuilds/$name"
-            git commit -qm "$name: $old -> $new"
-            git push -q origin "$branch"
-            gh pr create --base main --head "$branch" --title "$name: $old -> $new"               --body "Upstream released $new (whole tag matched, older than min_release_age). Checksums updated by updpkgsums; Build and Test check the rest."
-            if jq -e '.auto_merge == true' "pkgbuilds/$name/meta.json" >/dev/null; then
-              gh pr merge "$branch" --auto --merge || echo "::warning::auto-merge could not be turned on for $branch"
+            if gh pr create --base main --head "$branch" --title "$name: $old -> $new" \
+              --body "Upstream released $new (whole tag matched, older than min_release_age). Checksums updated by updpkgsums; Build and Test check the rest."; then
+              if jq -e '.auto_merge == true' "pkgbuilds/$name/meta.json" >/dev/null; then
+                gh pr merge "$branch" --auto --merge || echo "::warning::auto-merge could not be turned on for $branch"
+              fi
+            else
+              status=1
             fi
-            git checkout -q origin/main
-          done
+            git checkout -q -f origin/main
+          done <updates.txt
+          exit "$status"

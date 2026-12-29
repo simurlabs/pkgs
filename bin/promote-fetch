@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Download the files testing holds for the named packages, for promotion
-# to stable. Prints each downloaded path. The files are checked against
-# their testing signatures before they go anywhere.
+# Download the files testing holds for the named packages, with their
+# signatures, for promotion to stable. Prints each downloaded path. The
+# publish job checks each file against its testing signature (it holds the
+# key); this runs in the job that holds none.
 #
 #   bin/promote-fetch DIR NAME...
 set -Eeuo pipefail
@@ -22,6 +23,5 @@ for name in "$@"; do
         awk -v n="$name" '/^%FILENAME%$/ {getline; f=$0} /^%NAME%$/ {getline; if ($0 == n) print f}' | head -n1)
     [[ -n $f ]] || die "testing has no package $name"
     gh release download "$tag" -R "$GITHUB_REPO" -D "$dir" -p "$f" -p "$f.sig" --clobber
-    gpg --batch --verify "$dir/$f.sig" "$dir/$f" 2>/dev/null || die "$f does not verify against its testing signature"
     printf '%s\n' "$dir/$f"
 done
