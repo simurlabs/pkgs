@@ -1,0 +1,97 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# LocalSend, file sharing between nearby devices over the local network:
+# the upstream Linux release repackaged. Apache-2.0, which allows this.
+# LocalSend publishes no signature, so the bundle is pinned by the SHA-256
+# GitHub records for the asset (the same value as our sha256sums); its
+# icons and licence come from the same tag.
+#
+# Repackaged, not rebuilt: a rebuild fetches a Flutter SDK and Dart and
+# Rust crates at build time.
+#
+# Into /opt/localsend with /usr/bin/localsend beside it. Upstream's Flutter
+# plugins carry the build machine's library path in their RUNPATH
+# (/home/runner/...); that is replaced with $ORIGIN, so a library is
+# never looked up in a directory another user could create, and package()
+# refuses any RUNPATH outside the bundle.
+#
+# Moving the pin: pkgver and the checksums together (the upstream watcher
+# does both).
+
+pkgname=localsend
+pkgver=1.19.1
+pkgrel=1
+pkgdesc='Share files with nearby devices over the local network (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://localsend.org'
+license=(Apache-2.0)
+depends=(fontconfig gtk3 libayatana-appindicator libepoxy xdg-user-dirs)
+makedepends=(patchelf)
+conflicts=(localsend-bin)
+options=(!strip !debug)
+_raw=https://raw.githubusercontent.com/localsend/localsend/v$pkgver
+source=("https://github.com/localsend/localsend/releases/download/v$pkgver/LocalSend-$pkgver-linux-x86-64.tar.gz"
+        "LICENSE-$pkgver::$_raw/LICENSE"
+        "logo-32-$pkgver.png::$_raw/app/assets/img/logo-32.png"
+        "logo-128-$pkgver.png::$_raw/app/assets/img/logo-128.png"
+        "logo-256-$pkgver.png::$_raw/app/assets/img/logo-256.png"
+        "logo-512-$pkgver.png::$_raw/app/assets/img/logo-512.png"
+        localsend.desktop)
+noextract=("LocalSend-$pkgver-linux-x86-64.tar.gz")
+sha256sums=('da61fe11af4ce680082206cd8b59dcad214a960dd2336956fea04a7145b8a28e'
+            '38514afa30358fc21ef37551f3119b27d820427ece3c6f0ae014c7e47338c087'
+            '35115c12d9692491d9e47ef826af098ea2128f474ceb401b1cca8072e505afac'
+            '561fa660b1ee2b0a3ab29d36c157ae238a0b27d4db0b6aa4154e892b4699a7ef'
+            'd2e8192cdcb02d5615eed91ecc3e9fe9c4289a3d2a4d7adecb9037d8f015fe33'
+            'd7e6016dd11ff9ce48ed6f1f24d8090b85d70982a450f1f1e51943739e166a48'
+            '0bab7415ccf459aa16efc8e4286bd9f90830b1f5d8cfd219a58b7d3002dcde13')
+
+prepare() {
+    rm -rf bundle
+    mkdir bundle
+    bsdtar --no-same-owner --no-same-permissions -xf "LocalSend-$pkgver-linux-x86-64.tar.gz" -C bundle
+}
+
+check() {
+    local f
+    for f in localsend_app data/icudtl.dat lib/libapp.so lib/libflutter_linux_gtk.so lib/librust_lib_localsend_app.so; do
+        [[ -f bundle/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/localsend
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -r bundle/. "$dest/"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 0755 "$dest/localsend_app"
+    # Libraries are found inside the bundle only.
+    # shellcheck disable=SC2016 # the literal $ORIGIN, expanded by the loader
+    local so rp origin='$ORIGIN'
+    for so in "$dest"/lib/*.so; do
+        rp=$(patchelf --print-rpath "$so") || return 1
+        if [[ -n $rp && $rp != "$origin" ]]; then
+            patchelf --set-rpath "$origin" "$so" || return 1
+        fi
+    done
+    for so in "$dest/localsend_app" "$dest"/lib/*.so; do
+        rp=$(patchelf --print-rpath "$so") || return 1
+        case $rp in
+        '' | "$origin" | "$origin/lib") ;;
+        *)
+            echo "${so#"$pkgdir"} still looks up libraries in $rp" >&2
+            return 1
+            ;;
+        esac
+    done
+    ln -s /opt/localsend/localsend_app "$pkgdir/usr/bin/localsend"
+    install -Dm644 localsend.desktop "$pkgdir/usr/share/applications/localsend.desktop"
+    local size
+    for size in 32 128 256 512; do
+        install -Dm644 "logo-$size-$pkgver.png" "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/localsend.png"
+    done
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
