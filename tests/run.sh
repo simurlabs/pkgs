@@ -181,6 +181,10 @@ run_case "upstream bump: refuses a git source pinned by commit" 1 "pinned by com
 run_case "upstream bump: sets pkgver and pkgrel=1" 0 "ok: 1 recipe" \
     "sed -i 's/^pkgrel=1/pkgrel=4/' $R/PKGBUILD; $stub" \
     bash -c 'PATH=$PWD/stub:$PATH "$0" bump hello 1.3.0 && grep -qx "pkgver=1.3.0" pkgbuilds/hello/PKGBUILD && grep -qx "pkgrel=1" pkgbuilds/hello/PKGBUILD && echo "ok: 1 recipe"' "$U"
+# shellcheck disable=SC2016  # expanded by the inner bash
+run_case "upstream bump: an indented assignment is moved" 0 "moved" \
+    "sed -i -e 's/^pkgver=/  pkgver=/' -e 's/^pkgrel=/\tpkgrel=/' $R/PKGBUILD; $stub" \
+    bash -c 'PATH=$PWD/stub:$PATH "$0" bump hello 1.3.0 && grep -qx "  pkgver=1.3.0" pkgbuilds/hello/PKGBUILD && grep -qxP "\tpkgrel=1" pkgbuilds/hello/PKGBUILD && echo moved' "$U"
 run_case "upstream bump: an assignment it cannot move fails" 1 "is not 1.3.0" \
     "sed -i 's/^pkgver=1.2.3/pkgver=\"1.2.3\" # quoted/' $R/PKGBUILD; sed -i 's/^pkgver=/ pkgver=/' $R/PKGBUILD; $stub" \
     env PATH="stub:$PATH" "$U" bump hello 1.3.0
@@ -198,11 +202,16 @@ got=$(sed -n '/^in_arch_container()/,/^}/p' "$here/lib/common.sh" | grep -c '/.d
 unit "the container check needs a container marker" "1" "$got"
 # Git tags are dated by their commit, so min_release_age holds for them too.
 up=$tmp/upstream-git && mkdir -p "$up" && (
-    cd "$up" && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m old &&
-        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" git -c user.name=t -c user.email=t@t commit -q --allow-empty -m v13 &&
-        git tag v1.3.0 && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m v14 && git tag v1.4.0
+    cd "$up" && g() { git -c user.name=t -c user.email=t@t "$@"; } && git init -q &&
+        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" g commit -q --allow-empty -m old &&
+        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" g tag -a -m 1.3.0 v1.3.0 &&
+        g tag -a -m 1.4.0 v1.4.0 &&
+        g tag v1.5.0
 )
-run_case "upstream check: a git tag younger than min_release_age waits" 0 "hello 1.2.3 1.3.0" \
+# v1.3.0: annotated, tagged long ago -> proposed. v1.4.0: annotated today
+# on an old commit -> waits (the tag's date counts, not the commit's).
+# v1.5.0: lightweight, no date of its own -> never proposed by itself.
+run_case "upstream check: a git tag counts from its own date" 0 "hello 1.2.3 1.3.0" \
     "jq --arg u 'file://$up' '.upstream = {type: \"git-tag\", url: \$u, version_regex: \"^v([0-9.]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json" \
     "$here/bin/upstream" check
 if command -v bsdtar >/dev/null; then
