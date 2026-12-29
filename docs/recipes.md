@@ -44,7 +44,7 @@ Start with `bin/add-package --kind source|appimage|archive NAME`; it writes
 | `license` | SPDX id; must be in `data/licenses.txt` and in the PKGBUILD's `license` |
 | `redistributable` | must be `true`. Anything else belongs to the OS's vendor lane, never here |
 | `license_evidence` | https link to the upstream licence text |
-| `upstream.type` | `github-release`, `git-tag`, or `none` with a `reason` |
+| `upstream.type` | `github-release` (with `repo`), `gitlab-release` (with `project`, the GitLab path; dated by the release, so lightweight tags work), `git-tag` (with `url`; annotated tags only, as a lightweight tag has no date), or `none` with a `reason` |
 | `upstream.version_regex` | must match the whole tag; group 1 is the version |
 | `upstream.min_release_age` | how old a release must be before it is proposed (default `24h`) |
 | `release_ring` | `fast` for prebuilt vendor files that are only repackaged; `normal` otherwise |
