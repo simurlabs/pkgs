@@ -54,8 +54,9 @@ prepare() {
 
 check() {
     # The zip is the one Brave signed the checksum of.
+    # (Brave's file has no final newline, so it is read with awk, not read.)
     local signed got
-    read -r signed _ <"$_zip.sha256"
+    signed=$(awk '{ print $1; exit }' "$_zip.sha256")
     got=$(sha256sum "$_zip")
     [[ ${got%% *} == "$signed" ]] || {
         echo "$_zip does not match Brave's signed checksum" >&2
