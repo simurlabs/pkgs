@@ -1,0 +1,40 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Faugus Launcher: a small GTK4/libadwaita launcher for Windows games
+# through UMU and Proton, with Steam, Epic, GOG and Battle.net helpers. MIT.
+# Built from the release tag's source (pinned by SHA-256) with upstream's
+# meson recipe; every Python and GTK dependency comes from the Arch snapshot.
+#
+# Like other game launchers it downloads its runtime tools (its umu-launcher
+# build, legendary, gogdl) into the user's data folder when first needed;
+# the package itself ships only upstream's Python code and data.
+
+pkgname=faugus-launcher
+pkgver=2.7.4
+pkgrel=1
+pkgdesc='Lightweight launcher for Windows games through UMU and Proton (Simurvan build)'
+arch=(any)
+url='https://github.com/Faugus/faugus-launcher'
+license=(MIT)
+depends=(gtk4 icoextract libadwaita libmanette python python-gobject python-pillow
+         python-psutil python-qrcode python-requests python-vdf webkitgtk-6.0)
+makedepends=(gettext meson)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz")
+sha256sums=('292691408b8a1aed385e81d50f0811e16d338589ca5561e42a2a6e2c15374e4d')
+
+build() {
+    arch-meson "$pkgname-$pkgver" build
+    meson compile -C build
+}
+
+check() {
+    # Every Python file parses with the snapshot's Python (nothing written
+    # into the source tree, which meson installs from).
+    local f
+    for f in "$pkgname-$pkgver"/faugus/*.py "$pkgname-$pkgver/faugus-launcher"; do
+        python -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])' "$f" || return 1
+    done
+}
+
+package() {
+    DESTDIR="$pkgdir" meson install -C build --no-rebuild
+}
