@@ -12,5 +12,5 @@
   "auto_merge": false,
   "rebuild_on": [],
   "reproducible": false,
-  "smoke": ["/usr/lib/voxtype/voxtype-native", "--version"]
+  "smoke": ["/usr/bin/voxtype", "--version"]
 }
