@@ -101,7 +101,7 @@ run_case "keyring cannot be provided" 1 "belongs to the OS" \
     "echo \"provides=('simurvan-keyring=9')\" >>$R/PKGBUILD" "$C"
 run_case "keyring cannot be replaced" 1 "belongs to the OS" \
     "echo \"replaces=(pacman)\" >>$R/PKGBUILD" "$C"
-run_case "two recipes for one name" 1 "already built or provided" \
+run_case "two recipes for one name" 1 "already built, provided or replaced" \
     "$(declare -f good_recipe); good_recipe . other; echo \"provides=(hello)\" >>pkgbuilds/other/PKGBUILD" "$C"
 run_case "aarch64 not wired yet" 1 "aarch64 builds are not wired" \
     "sed -i 's/^arch=(x86_64)/arch=(x86_64 aarch64)/' $R/PKGBUILD" "$C"
@@ -163,6 +163,40 @@ got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_own_undefined /opt
 unit "ldd -r: a program's own undefined symbols, not its libraries'" $'own_sym\nother_own' "$got"
 got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_own_undefined /opt/x/lib/libavcodec.so.62 <<<"$2"' _ "$here" "$sample")
 unit "ldd -r: a library's own undefined symbols" "ff_hevc_decode_nal_sei" "$got"
+
+# Review round 1 (CodeRabbit on #1).
+run_case "replaces is part of ownership" 1 "already built, provided or replaced" \
+    "$(declare -f good_recipe); good_recipe . other; echo \"replaces=(hello)\" >>pkgbuilds/other/PKGBUILD" "$C"
+run_case "version regex must compile" 1 "does not compile" \
+    "jq '.upstream.version_regex = \"^v([0-9]+$\"' $R/meta.json >m && mv m $R/meta.json" "$C"
+run_case "bump: an unknown base fails" 1 "" "$gitinit" "$B" no-such-ref
+run_case "changed: an unknown base or recipe fails" 1 "neither a commit nor a recipe" "$gitinit" "$here/bin/changed" no-such-ref
+run_case "changed: a recipe name builds it" 0 '[{"name":"hello","arch":"x86_64"}]' ":" "$here/bin/changed" hello
+U=$here/bin/upstream
+stub='mkdir -p stub && printf "#!/bin/sh\nexit 0\n" >stub/updpkgsums && chmod +x stub/updpkgsums'
+run_case "upstream bump: refuses a git source pinned by commit" 1 "pinned by commit" \
+    "sed -i -e 's|\"hello-\$pkgver.tar.gz::https://example.org/hello/archive/v\$pkgver.tar.gz\"|\"git+https://example.org/hello.git#commit=$(printf 'c%.0s' {1..40})\"|' -e \"s/^sha256sums=('a*'/sha256sums=('SKIP'/\" $R/PKGBUILD; $stub" \
+    env PATH="stub:$PATH" "$U" bump hello 1.3.0
+# shellcheck disable=SC2016  # expanded by the inner bash
+run_case "upstream bump: sets pkgver and pkgrel=1" 0 "ok: 1 recipe" \
+    "sed -i 's/^pkgrel=1/pkgrel=4/' $R/PKGBUILD; $stub" \
+    bash -c 'PATH=$PWD/stub:$PATH "$0" bump hello 1.3.0 && grep -qx "pkgver=1.3.0" pkgbuilds/hello/PKGBUILD && grep -qx "pkgrel=1" pkgbuilds/hello/PKGBUILD && echo "ok: 1 recipe"' "$U"
+run_case "upstream bump: an assignment it cannot move fails" 1 "is not 1.3.0" \
+    "sed -i 's/^pkgver=1.2.3/pkgver=\"1.2.3\" # quoted/' $R/PKGBUILD; sed -i 's/^pkgver=/ pkgver=/' $R/PKGBUILD; $stub" \
+    env PATH="stub:$PATH" "$U" bump hello 1.3.0
+got=$(bash -c 'source "$1/lib/common.sh"; tag_version "^v([0-9.]+)$" v1.4.2; tag_version "^v([0-9.]+)$" x1.4.2; tag_version "^(release-)?([0-9.]+)$" 2.0' _ "$here")
+unit "upstream: the first group of a whole-tag match is the version" "1.4.2" "$got"
+got=$(bash -c 'source "$1/lib/common.sh"; duration_seconds 08h; duration_seconds 2d' _ "$here")
+unit "upstream: min_release_age is decimal (08h)" $'28800\n172800' "$got"
+got=$(PKGS_CONTAINER_MARKERS="/nonexistent/.dockerenv" bash -c 'source "$1/lib/common.sh"; in_arch_container && echo yes || echo no' _ "$here")
+unit "a host (no container marker) is never treated as a build container" "no" "$got"
+if command -v bsdtar >/dev/null; then
+    run_case "package: a sticky world-writable file is refused" 1 "writable by everyone" \
+        "$mkpkg && chmod 1777 p/usr/bin/hello && $tarit" "$P" hello.pkg.tar.zst
+fi
+rc=$tmp/repro && mkdir -p "$rc/a" "$rc/b" && echo x >"$rc/a/one.pkg.tar.zst" && cp "$rc/a/one.pkg.tar.zst" "$rc/b/" && echo y >"$rc/b/extra.pkg.tar.zst"
+st=0; out=$("$here/bin/repro-compare" "$rc/a" "$rc/b" 2>&1) || st=$?
+unit "repro: a package only the second build made is a difference" "1 yes" "$st $([[ $out == *extra.pkg.tar.zst* ]] && echo yes)"
 
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
