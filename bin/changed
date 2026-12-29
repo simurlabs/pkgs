@@ -32,20 +32,24 @@ if [[ $1 == --unpublished ]]; then
             list_recipes
         fi
     }
+    # Each input is read whole and checked: a failure inside a process
+    # substitution would otherwise go unseen and plan too little.
     declare -A have=()
     if [[ -f $db ]]; then
+        desc=$(tar -xzOf "$db" --wildcards '*/desc') || die "cannot read the channel database $db"
         while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(
-            tar -xzOf "$db" --wildcards '*/desc' 2>/dev/null |
-                awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}'
+            awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}' <<<"$desc"
         )
     fi
-    mapfile -t names < <(
-        since
-        while read -r n; do
-            [[ ${have[$n]-} == "$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$n")")" ]] || printf '%s\n' "$n"
-        done < <(list_recipes)
-    )
-    mapfile -t names < <(printf '%s\n' "${names[@]}" | sed '/^$/d' | sort -u)
+    own=$(since) || die "cannot list the recipes changed since $base"
+    all=$(list_recipes) || die "cannot list the recipes"
+    lacking=()
+    while read -r n; do
+        [[ -n $n ]] || continue
+        json=$(recipe_json "$PKGS_ROOT/pkgbuilds/$n") || die "pkgbuilds/$n/PKGBUILD could not be read"
+        [[ ${have[$n]-} == "$(recipe_version "$json")" ]] || lacking+=("$n")
+    done <<<"$all"
+    mapfile -t names < <(printf '%s\n' "$own" "${lacking[@]}" | sed '/^$/d' | sort -u)
 elif [[ $1 == --all ]]; then
     mapfile -t names < <(list_recipes)
 elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1; then

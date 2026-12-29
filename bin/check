@@ -144,11 +144,15 @@ check_sources() {
                     fail "$name" "source must be https: ${src[i]}"
                     ;;
                 *)
-                    # bin/build copies only the recipe directory.
-                    # ./x and sub/x are fine: what counts is where it resolves
-                    # (symlinks followed).
+                    # bin/build copies only the recipe directory, and makepkg finds a local source by its name at the recipe
+                    # root: a bare name or ./name, and it must resolve inside
+                    # the recipe directory (symlinks followed).
                     if [[ $(realpath -m -- "$dir/$url") != "$(realpath -- "$dir")"/* ]]; then
                         fail "$name" "local source $url is outside the recipe directory"
+                        continue
+                    fi
+                    if [[ ${url#./} == */* ]]; then
+                        fail "$name" "local source $url must sit at the recipe root (makepkg looks it up by name there)"
                         continue
                     fi
                     [[ -f $dir/$url ]] || fail "$name" "local source $url is not in the recipe directory"

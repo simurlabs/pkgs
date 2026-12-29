@@ -193,7 +193,9 @@ ldd_fatal_undefined() {
         # Lazily bound: only a call through the PLT (JUMP_SLOT) waits for its
         # first use; a data reference (GLOB_DAT, 64, COPY...) is resolved at
         # startup and stops the program just the same.
-        rels=$(readelf -rW "$obj" 2>/dev/null || true)
+        # Dynamic relocations only (-D): static ones kept by --emit-relocs
+        # are never applied at load.
+        rels=$(readelf -rW -D "$obj" 2>/dev/null || true)
         awk -v s="$sym" '$5 == s && $3 !~ /JUMP_SLOT/ { x = 1 } END { exit !x }' <<<"$rels" && printf '%s\n' "$sym"
     done
     return 0
