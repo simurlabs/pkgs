@@ -23,16 +23,21 @@ newer() {
     fi
 }
 
-# When a tag was made: its commit's date, from a one-commit fetch.
+# When a tag was made: an annotated tag's own date, from a one-commit
+# fetch. A commit's date says nothing about when it was tagged, and a
+# lightweight tag has no date of its own, so it is never proposed by the
+# watcher (fails here); move such a pin by hand.
 tag_epoch() {
-    local url=$1 tag=$2 tmp t
+    local url=$1 tag=$2 tmp t=""
     tmp=$(mktemp -d)
     git -C "$tmp" init -q
-    if git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag" 2>/dev/null; then
-        t=$(git -C "$tmp" log -1 --format=%ct FETCH_HEAD)
+    if git -C "$tmp" fetch -q --depth 1 "$url" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null &&
+        [[ $(git -C "$tmp" cat-file -t "refs/tags/$tag") == tag ]]; then
+        t=$(git -C "$tmp" for-each-ref --format='%(taggerdate:unix)' "refs/tags/$tag")
     fi
     rm -rf "$tmp"
-    [[ -n ${t-} ]] && printf '%s\n' "$t"
+    [[ $t =~ ^[0-9]+$ ]] || { note "tag $tag has no date of its own (lightweight); not proposed"; return 1; }
+    printf '%s\n' "$t"
 }
 
 # "VERSION<TAB>PUBLISHED_EPOCH<TAB>TAG" of every matching release.
@@ -118,7 +123,8 @@ case $cmd in
             die "$name has a git source pinned by commit; move the commit by hand"
         fi
         command -v updpkgsums >/dev/null || die "updpkgsums (pacman-contrib) is needed"
-        sed -i -E -e "s/^pkgver=[^[:space:]]*$/pkgver=$version/" -e 's/^pkgrel=[^[:space:]]*$/pkgrel=1/' "$dir/PKGBUILD"
+        sed -i -E -e "s/^([[:space:]]*)pkgver=[^[:space:]]*$/\1pkgver=$version/" \
+            -e 's/^([[:space:]]*)pkgrel=[^[:space:]]*$/\1pkgrel=1/' "$dir/PKGBUILD"
         json=$(recipe_json "$dir")
         [[ $(jq -r .pkgver <<<"$json") == "$version" ]] ||
             die "pkgver in pkgbuilds/$name/PKGBUILD is not $version after the bump; edit it by hand"
