@@ -694,6 +694,27 @@ run_case "gitlab-release passes the recipe checks" 0 "ok: 1 recipe" "$glmeta" "$
 run_case "gitlab-release needs a project path" 1 "upstream.project must be" \
     "$glmeta && jq '.upstream.project = \"https://gitlab.com/x\"' $R/meta.json >m && mv m $R/meta.json" "$C"
 
+# Paging: a full first page (100 older releases), then the proposed one on
+# page two; and the same with page two failing, which proposes nothing.
+glp=$tmp/gitlab-pages && mkdir -p "$glp/ok" "$glp/bad"
+jq -n '[range(100) | {tag_name: "1.0.\(.)", released_at: "2020-01-01T00:00:00.000Z", upcoming_release: false}]' >"$glp/page1.json"
+echo '[{"tag_name": "1.3.0", "released_at": "2020-01-01T00:00:00.000Z", "upcoming_release": false}]' >"$glp/page2.json"
+for mode in ok bad; do
+    {
+        printf '#!/bin/sh\ncase "$*" in\n'
+        printf '  *page=1) cat "%s/page1.json" ;;\n' "$glp"
+        if [ "$mode" = ok ]; then printf '  *page=2) cat "%s/page2.json" ;;\n' "$glp"; else printf '  *page=2) exit 22 ;;\n'; fi
+        printf '  *) echo "[]" ;;\nesac\n'
+    } >"$glp/$mode/curl"
+    chmod +x "$glp/$mode/curl"
+done
+run_case "upstream check: a GitLab release on page two is found" 0 "hello 1.2.3 1.3.0" \
+    "$glmeta" env PATH="$glp/ok:$PATH" "$here/bin/upstream" check
+st=0; out=$(root=$tmp/glp-bad && mkdir -p "$root" && good_recipe "$root" && cd "$root" && eval "$glmeta" &&
+    PKGS_ROOT=$root env PATH="$glp/bad:$PATH" "$here/bin/upstream" check 2>&1) || st=$?
+unit "upstream check: a failed second page fails the check and proposes nothing" "1 no" \
+    "$st $([[ $out == *"hello 1.2.3"* ]] && echo yes || echo no)"
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
