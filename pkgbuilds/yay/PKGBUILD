@@ -1,0 +1,59 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# yay, the AUR helper, for people who choose to use it in a terminal: built
+# from its upstream release tarball, pinned by tag and SHA-256. The OS's
+# Install page never searches or builds the AUR; `simurvan update` never
+# calls yay.
+#
+# Same pin as the copy in simurlabs/os (packaging/yay), so the OS can switch
+# to this one without a version change.
+#
+# Go modules are fetched in prepare() and checked against the tarball's
+# go.sum (-mod=readonly, go mod verify). The build is upstream's Makefile
+# (PIE, -trimpath, libalpm through cgo).
+#
+# Moving the pin: pkgver and its SHA-256 together (the upstream watcher does
+# both); check go.mod's `go` line against the snapshot's go.
+
+pkgname=yay
+pkgver=13.1.1
+pkgrel=1
+pkgdesc='Pacman wrapper and AUR helper, for the terminal (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/Jguer/yay'
+license=(GPL-3.0-or-later)
+depends=('pacman>6.1' git)
+optdepends=('sudo: privilege elevation')
+makedepends=('go>=2:1.27')
+options=(!lto !debug)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('5a237620eba62a57f262b4d77b37850cea4fa0beda474c9d3673956a5314a093')
+
+prepare() {
+    cd "$pkgname-$pkgver" || return
+    # The build account's HOME is not its own (runuser keeps root's):
+    # every Go cache stays under $srcdir.
+    export GOPATH="$srcdir/gopath" GOCACHE="$srcdir/gocache" GOFLAGS='-mod=readonly -modcacherw'
+    go mod download
+    go mod verify
+}
+
+build() {
+    cd "$pkgname-$pkgver" || return
+    export GOPATH="$srcdir/gopath" GOCACHE="$srcdir/gocache"
+    export CGO_ENABLED=1 CGO_CPPFLAGS="$CPPFLAGS" CGO_CFLAGS="$CFLAGS" CGO_CXXFLAGS="$CXXFLAGS" CGO_LDFLAGS="$LDFLAGS"
+    make VERSION="$pkgver" DESTDIR="$pkgdir" PREFIX=/usr build
+}
+
+check() {
+    cd "$pkgname-$pkgver" || return
+    ./yay --version | grep -q "^yay v$pkgver " || {
+        echo "the built yay does not say version $pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    cd "$pkgname-$pkgver" || return
+    export GOPATH="$srcdir/gopath" GOCACHE="$srcdir/gocache"
+    make VERSION="$pkgver" DESTDIR="$pkgdir" PREFIX=/usr install
+}

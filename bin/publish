@@ -138,6 +138,8 @@ if [[ -f $work/$REPO_NAME.files.tar.gz ]]; then
     while IFS=$'\t' read -r n v; do [[ -n $n ]] && have_in_files[$n]=$v; done <<<"$files_list"
 fi
 
+declare -A updating=() # names this publish adds a version of
+recover=() # published files the files database lacks (added again, logged as repaired)
 new=()     # files to upload and add to the database
 resume=()  # files already uploaded by a publish that stopped before the database
 named=()   # files the database already names (the log may still lack them)
@@ -174,6 +176,7 @@ for p in "$@"; do
         fi
         gpg --batch --verify "$work/$f.sig" "$work/$f" 2>/dev/null || die "$f.sig does not verify"
         resume+=("$f")
+        updating[$name]=1
         continue
     fi
     # Older than what the channel has (an out-of-order or re-run build):
@@ -185,7 +188,30 @@ for p in "$@"; do
     cp "$p" "$work/$f"
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
     new+=("$f")
+    updating[$name]=1
 done
+# The files database catches up on every package the package database
+# names at a version it lacks (a publish stopped between the two), whether
+# or not this publish carries it: the published file and its signature are
+# fetched and added again.
+if [[ -f $work/$db.tar.gz ]]; then
+    db_files=$(tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc') || die "cannot read $tag's $db"
+    while IFS=$'\t' read -r n v f; do
+        [[ -n $n && -n $f ]] || continue
+        [[ ${have_in_files[$n]-} == "$v" ]] && continue
+        # A newer version of it goes in with this publish: nothing to recover.
+        [[ -n ${updating[$n]-} ]] && continue
+        [[ " ${new[*]} ${resume[*]} ${named[*]} " == *" $f "* ]] && continue
+        if ! has_asset "$f" || ! has_asset "$f.sig"; then
+            die "$tag's $db names $f, but the file or its signature is missing; nothing was published (repair the channel by hand)"
+        fi
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f" -p "$f.sig" ||
+            die "cannot download $f from $tag"
+        gpg --batch --verify "$work/$f.sig" "$work/$f" 2>/dev/null || die "$tag's $f.sig does not verify"
+        note "$n $v is missing from $tag's $REPO_NAME.files; adding it again"
+        recover+=("$f")
+    done < <(awk '/^%FILENAME%$/ {getline; f=$0} /^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0 "\t" f}' <<<"$db_files")
+fi
 # Every file of this publish has its line in publish-log.tsv, once: the
 # log goes up last, so a publish that stopped before it is finished by the
 # next one, even when the database already names every file.
@@ -219,15 +245,15 @@ done < <(
 for f in "${named[@]}"; do note "$f is already published with these bytes; skipped"; done
 # Nothing new, but the copies of a database differed: the uploads below
 # run again with what the channel holds, so every name agrees.
-if ((${#new[@]} + ${#resume[@]} == 0 && heal == 0)); then
+if ((${#new[@]} + ${#resume[@]} + ${#recover[@]} == 0 && heal == 0)); then
     ((relog)) || { note "nothing new for $channel"; exit 0; }
     gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/publish-log.tsv"
     note "publish-log.tsv of $channel now names ${named[*]}"
     exit 0
 fi
 
-if ((${#new[@]} + ${#resume[@]})); then
-    (cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
+if ((${#new[@]} + ${#resume[@]} + ${#recover[@]})); then
+    (cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${recover[@]}" "${new[@]}" "${resume[@]}")
 fi
 # The fixed names pacman reads (no symlinks in a release): repo-add made
 # them links to the archives, so each link goes before its copy.
@@ -259,4 +285,4 @@ for f in "$db.tar.gz" "$db.tar.gz.sig" "$db" "$db.sig" \
     publish-log.tsv; do
     gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/$f"
 done
-note "published to $channel: ${new[*]} ${resume[*]}"
+note "published to $channel: ${new[*]} ${resume[*]}${recover[*]:+ (files database caught up: ${recover[*]})}"

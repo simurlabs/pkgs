@@ -1,0 +1,43 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# goose, an open-source AI agent for the terminal (Apache-2.0): the
+# upstream release's single prebuilt program, repackaged as /usr/bin/goose.
+#
+# The release archive holds one file, `goose`, linked only against the C
+# and C++ runtime.
+#
+# Moving the pin: pkgver and the checksum together (the upstream watcher
+# does both).
+
+pkgname=goose
+pkgver=1.64.0
+pkgrel=1
+pkgdesc='Open-source AI agent for the terminal (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://block.github.io/goose'
+license=(Apache-2.0)
+depends=(glibc gcc-libs)
+options=(!strip !debug)
+_archive=goose-x86_64-unknown-linux-gnu-$pkgver.tar.bz2
+source=("$_archive::https://github.com/block/goose/releases/download/v$pkgver/goose-x86_64-unknown-linux-gnu.tar.bz2"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/block/goose/v$pkgver/LICENSE")
+sha256sums=('60d18abe7a93a38b4986192e317e11346761c4d25a5bd6faf831a1fc3246f4ad'
+            '44459b86c2e96fdbfd8a6b5c33d30d4b04b5293fcb2ec96fe4dcc4e0f90b8962')
+noextract=("$_archive")
+
+prepare() {
+    rm -rf unpacked
+    mkdir unpacked
+    bsdtar --no-same-owner --no-same-permissions -xf "$_archive" -C unpacked
+}
+
+check() {
+    [[ -x unpacked/goose ]] || {
+        echo "the release has no goose program" >&2
+        return 1
+    }
+}
+
+package() {
+    install -Dm755 unpacked/goose "$pkgdir/usr/bin/goose"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
