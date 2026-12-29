@@ -10,6 +10,10 @@
 # (p11-kit), spelling dictionaries and hyphenation patterns instead of
 # carrying its own.
 #
+# Its own libraries (NSS, NSPR, codecs) sit beside libxul.so, which the
+# zen launcher loads from its folder; the install test reads them the same
+# way (bundled_libraries).
+#
 # Moving the pin: pkgver and the checksum together (the upstream watcher
 # does both).
 
@@ -20,7 +24,7 @@ pkgdesc='Calm, Firefox-based web browser (Simurvan package of the upstream relea
 arch=(x86_64)
 url='https://zen-browser.app'
 license=(MPL-2.0)
-depends=(dbus-glib gtk3 libxt mime-types p11-kit)
+depends=(alsa-lib dbus-glib gtk3 libxt mime-types p11-kit)
 optdepends=('ffmpeg: H.264 and AAC playback'
             'libnotify: desktop notifications'
             'pipewire-pulse: sound'

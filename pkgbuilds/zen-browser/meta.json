@@ -12,5 +12,9 @@
   "auto_merge": false,
   "rebuild_on": [],
   "reproducible": true,
-  "smoke": ["zen-browser", "--version"]
+  "bundled_libraries": true,
+  "smoke": [
+    "zen-browser",
+    "--version"
+  ]
 }
