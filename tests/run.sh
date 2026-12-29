@@ -409,10 +409,6 @@ if command -v bsdtar >/dev/null; then
 fi
 
 # Review round 4 (CodeRabbit on #1 and #2).
-# Build: main's pushes never replace each other's pending run (each plans
-# only its own changes), so only pull requests share a group.
-unit "build workflow: a main push gets its own concurrency group" "1" \
-    "$(grep -cF "format('build-{0}', github.run_id)" "$here/.github/workflows/build.yml")"
 # Upstream: the push's credential is in the environment, not the command
 # line; whatever the bump left running is stopped; only the PKGBUILD is
 # committed; auto-merge is read from main, not from what the bump wrote.
@@ -520,7 +516,7 @@ fi
 unit "build workflow: main builds share one group again" "1" \
     "$(grep -cF "group: build-\${{ github.ref }}" "$here/.github/workflows/build.yml")"
 unit "build workflow: a main push plans what the channel lacks" "1" \
-    "$(grep -c 'bin/changed --unpublished' "$here/.github/workflows/build.yml")"
+    "$(grep -c 'm=$(bin/changed --unpublished' "$here/.github/workflows/build.yml")"
 up6=$tmp/unpub && good_recipe "$up6" && good_recipe "$up6" beta && good_recipe "$up6" gamma
 (cd "$up6" && git init -q && git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -qm base)
 mkdir -p "$up6/db/hello-1.2.3-1" "$up6/db/beta-1.0-1"
@@ -567,6 +563,7 @@ lsample2=$'undefined symbol: ff_x\t(/opt/x/lib/liblazy.so.2)\nundefined symbol: 
 rs2=$tmp/readelf2 && mkdir -p "$rs2"
 # shellcheck disable=SC2016  # the stub expands its own arguments
 printf '#!/bin/sh\nfor a; do f=$a; done\ncase "$*" in\n  -rW*liblazy*) echo "000000004018  000300000007 R_X86_64_JUMP_SLOT 0000000000000000 ff_x + 0";;\n  -rW*libdata*) echo "000000003fd8  000200000006 R_X86_64_GLOB_DAT  0000000000000000 missing_data + 0";;\nesac\nexit 0\n' >"$rs2/readelf" && chmod +x "$rs2/readelf"
+# shellcheck disable=SC2016  # expanded by the inner shell
 got=$(env PATH="$rs2:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" "$lsample2" | xargs)
 unit "ldd -r: a lazy library's data relocation is fatal, its PLT call is not" "missing_data" "$got"
 
