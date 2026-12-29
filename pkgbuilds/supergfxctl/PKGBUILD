@@ -12,7 +12,10 @@
 #   * the Xorg snippet for NVIDIA is left out: this system has no Xorg
 #     session to read it.
 # The daemon is not enabled by the package; the OS decides on which
-# machines it runs.
+# machines it runs. pciutils: the daemon falls back to lspci to find a dGPU
+# the hardware database does not name (a dGPU disabled at boot). No smoke
+# command: even `supergfxctl --help` opens the system bus, which the clean
+# install test has not got.
 
 pkgname=supergfxctl
 pkgver=5.2.7
@@ -21,7 +24,7 @@ pkgdesc='Graphics switching for hybrid iGPU and NVIDIA laptops (Simurvan build)'
 arch=(x86_64)
 url='https://gitlab.com/asus-linux/supergfxctl'
 license=(MPL-2.0)
-depends=(gcc-libs glibc lsof systemd)
+depends=(gcc-libs glibc lsof pciutils systemd)
 makedepends=(cargo)
 conflicts=(supergfxctl-git optimus-manager)
 options=(!lto !debug)

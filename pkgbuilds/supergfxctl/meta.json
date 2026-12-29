@@ -11,6 +11,5 @@
   "release_ring": "normal",
   "auto_merge": false,
   "rebuild_on": [],
-  "reproducible": true,
-  "smoke": ["supergfxctl", "--help"]
+  "reproducible": true
 }
