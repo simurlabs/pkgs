@@ -113,7 +113,15 @@ build() {
 }
 
 check() {
-    ./build/sunshine --version | grep -Fq "$pkgver" || {
+    # Sunshine logs its version at startup (to stderr), then --version exits;
+    # its config and log go to a throwaway home.
+    local out
+    out=$(HOME="$srcdir/check-home" XDG_CONFIG_HOME="$srcdir/check-home/.config" ./build/sunshine --version 2>&1) || {
+        printf '%s\n' "$out" >&2
+        return 1
+    }
+    grep -Fq "$pkgver" <<<"$out" || {
+        printf '%s\n' "$out" >&2
         echo "the built sunshine does not report $pkgver" >&2
         return 1
     }
