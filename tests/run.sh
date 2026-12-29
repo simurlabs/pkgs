@@ -593,6 +593,26 @@ unit "build plan: publishing on reads the channel database" "0 changed_--unpubli
 unit "build plan: no channel yet (404) plans every recipe" "0 changed_--unpublished_channel.db.tar.gz_abc123" "$(plan true 404)"
 unit "build plan: a failed download fails the plan" "1 " "$(plan true 503)"
 
+# Review round 8 (CodeRabbit on #2).
+# --unpublished fails, not plans nothing, when it cannot read its inputs.
+echo 'not a gzip archive' >"$up6/bad.db.tar.gz"
+st=0; (cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished bad.db.tar.gz HEAD >/dev/null 2>&1) || st=$?
+unit "changed: --unpublished fails on a channel database it cannot read" "1" "$st"
+orphan=$(cd "$up6" && git -c user.name=t -c user.email=t@t commit-tree -m orphan "$(git mktree </dev/null)")
+st=0; (cd "$up6" && PKGS_ROOT=$up6 "$here/bin/changed" --unpublished channel.db.tar.gz "$orphan" >/dev/null 2>&1) || st=$?
+unit "changed: --unpublished fails when the push's own changes cannot be read" "1" "$st"
+# makepkg finds a local source by its name at the recipe root.
+run_case "nested local source refused" 1 "at the recipe root" \
+    "mkdir -p $R/sub && mv $R/local.conf $R/sub/ && sed -i 's|local.conf)|sub/local.conf)|' $R/PKGBUILD" "$C"
+# Only dynamic relocations count: a static PLT32 kept by --emit-relocs is
+# not a startup reference.
+rs3=$tmp/readelf3 && mkdir -p "$rs3"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\ncase "$*" in\n  *-D*) echo "000000004018  000300000007 R_X86_64_JUMP_SLOT 0000000000000000 ff_x + 0";;\n  -rW*) echo "000000004018  000300000007 R_X86_64_JUMP_SLOT 0000000000000000 ff_x + 0"; echo "000000001139  000300000004 R_X86_64_PLT32 0000000000000000 ff_x - 4";;\nesac\nexit 0\n' >"$rs3/readelf" && chmod +x "$rs3/readelf"
+# shellcheck disable=SC2016  # expanded by the inner shell
+got=$(env PATH="$rs3:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" $'undefined symbol: ff_x\t(/opt/x/lib/liblazy.so.2)' | xargs)
+unit "ldd -r: a static relocation kept by --emit-relocs is not fatal" "" "$got"
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
