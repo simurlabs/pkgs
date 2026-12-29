@@ -1,0 +1,74 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# supergfxctl: graphics switching (integrated, hybrid, VFIO) for laptops
+# with an Intel or AMD iGPU and an NVIDIA dGPU: the supergfxd daemon and
+# its supergfxctl client. MPL-2.0. Built from the release tarball.
+#
+# Crates come from Cargo.lock only (cargo fetch --locked, then --frozen);
+# build paths are remapped so the binaries do not depend on where they were
+# built. Installed with upstream's Makefile, then:
+#   * the D-Bus policy's "sudo" group block is dropped: the group does not
+#     exist here and dbus-broker reports it on every reload; the adm, users
+#     and wheel policies that apply are untouched;
+#   * the Xorg snippet for NVIDIA is left out: this system has no Xorg
+#     session to read it.
+# The daemon is not enabled by the package; the OS decides on which
+# machines it runs. pciutils: the daemon falls back to lspci to find a dGPU
+# the hardware database does not name (a dGPU disabled at boot). No smoke
+# command: even `supergfxctl --help` opens the system bus, which the clean
+# install test has not got.
+
+pkgname=supergfxctl
+pkgver=5.2.7
+pkgrel=1
+pkgdesc='Graphics switching for hybrid iGPU and NVIDIA laptops (Simurvan build)'
+arch=(x86_64)
+url='https://gitlab.com/asus-linux/supergfxctl'
+license=(MPL-2.0)
+depends=(gcc-libs glibc lsof pciutils systemd)
+makedepends=(cargo)
+conflicts=(supergfxctl-git optimus-manager)
+options=(!lto !debug)
+source=("$pkgname-$pkgver.tar.gz::$url/-/archive/$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('bdd82f19094e11ede209830f62a2b408585b3994de800720ca23fb0a3dcd84a2')
+
+_cargo_env() {
+    export CARGO_HOME="$srcdir/cargo-home" CARGO_TARGET_DIR="$srcdir/$pkgname-$pkgver/target"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=$CARGO_HOME=/cargo"
+}
+
+prepare() {
+    cd "$pkgname-$pkgver" || return
+    local conf=data/org.supergfxctl.Daemon.conf before
+    before=$(grep -c '<policy ' "$conf")
+    sed -i '/<policy group="sudo">/,/<\/policy>/d' "$conf"
+    if [[ $(grep -c '<policy ' "$conf") != $((before - 1)) ]] || grep -q 'group="sudo"' "$conf"; then
+        echo "the D-Bus policy changed shape; review the sudo-group removal" >&2
+        return 1
+    fi
+    _cargo_env
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver" || return
+    _cargo_env
+    cargo build --frozen --release --features "daemon cli"
+}
+
+check() {
+    cd "$pkgname-$pkgver" || return
+    _cargo_env
+    grep -qx "version = \"$pkgver\"" Cargo.toml || {
+        echo "Cargo.toml is not version $pkgver" >&2
+        return 1
+    }
+    cargo test --frozen --release --features "daemon cli"
+}
+
+package() {
+    cd "$pkgname-$pkgver" || return
+    make DESTDIR="$pkgdir" install
+    rm "$pkgdir/usr/share/X11/xorg.conf.d/90-nvidia-screen-G05.conf"
+    rmdir -p --ignore-fail-on-non-empty "$pkgdir/usr/share/X11/xorg.conf.d"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
