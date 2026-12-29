@@ -1,0 +1,14 @@
+{
+  "license": "GPL-3.0-only",
+  "redistributable": true,
+  "license_evidence": "https://github.com/LizardByte/Sunshine/blob/v2026.914.233613/LICENSE",
+  "upstream": {
+    "type": "none",
+    "reason": "pinned by commit with the build-deps FFmpeg tag and Boost archive that commit records; bin/upstream bump moves tag and tarball pins only, so a new release is taken by hand"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": ["qt6-base", "miniupnpc", "libpipewire", "openssl", "opus"],
+  "reproducible": false,
+  "smoke": ["sunshine", "--version"]
+}
