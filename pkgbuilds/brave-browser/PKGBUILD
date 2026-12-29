@@ -1,0 +1,89 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Brave, the Chromium browser that blocks ads and trackers: the upstream
+# Linux release repackaged. MPL-2.0 (Brave's code) with Chromium's BSD-3-Clause
+# parts, which allow this.
+#
+# Trust chain: Brave signs the release's .sha256 file with one of its
+# "GitHub Checksums - Release Channel" keys (all three vendored in keys/pgp,
+# from https://brave.com/signing-keys/); makepkg checks that signature, and
+# check() requires the zip to match the signed checksum. The zip is also
+# pinned by our own sha256sums.
+#
+# Into /opt/brave-browser with /usr/bin/brave beside it. Left out of the
+# zip: the setuid chrome-sandbox bit (Chromium sandboxes through user
+# namespaces), and the cron updater, AppArmor profile and default-app file
+# written for other systems' package managers.
+#
+# Moving the pin: pkgver and the checksums together (the upstream watcher
+# does both).
+
+pkgname=brave-browser
+pkgver=1.101.68
+pkgrel=1
+pkgdesc='Web browser that blocks ads and trackers by default (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://brave.com'
+license=(MPL-2.0 BSD-3-Clause)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon mesa nss xdg-utils)
+optdepends=('libnotify: desktop notifications'
+            'pipewire: screen sharing on Wayland')
+provides=(brave)
+conflicts=(brave brave-bin)
+options=(!strip !debug)
+_zip=brave-browser-$pkgver-linux-amd64.zip
+source=("https://github.com/brave/brave-browser/releases/download/v$pkgver/$_zip"
+        "https://github.com/brave/brave-browser/releases/download/v$pkgver/$_zip.sha256"
+        "https://github.com/brave/brave-browser/releases/download/v$pkgver/$_zip.sha256.asc"
+        brave.sh
+        brave-browser.desktop)
+noextract=("$_zip")
+sha256sums=('16025d66821f88489aea93993f71c5d8136b779d2cce02b4dad3e63694fc9947'
+            '2a54aec7d2aa035dd353a87abcff5757b9fe3b84efae5af6db02b4652d7e3458'
+            'b2b0cfa0ece1c7044ee22452ba8f35553fe053b3de9a76fd5944a8a501c4bd56'
+            'ab36162c3caed704597be2ff5961367dbd0fa18682a5e6958f4a2a1000e7ac4a'
+            '3d2c4423a61a7c2c103257d0c4994664fe682b4f51f90b033af4065f76949e5b')
+validpgpkeys=(10A714FCA3C829A605E686A5C479D18E038EAF42
+              7FE68A2E3754FA350A45F0AB68E5C22615F0E249
+              B840107020F8BED83CF7696DEDC0814C91A8144D)
+
+prepare() {
+    rm -rf brave
+    mkdir brave
+    bsdtar --no-same-owner --no-same-permissions -xf "$_zip" -C brave
+}
+
+check() {
+    # The zip is the one Brave signed the checksum of.
+    local signed got
+    read -r signed _ <"$_zip.sha256"
+    got=$(sha256sum "$_zip")
+    [[ ${got%% *} == "$signed" ]] || {
+        echo "$_zip does not match Brave's signed checksum" >&2
+        return 1
+    }
+    local f
+    for f in brave brave-browser chrome-sandbox chrome_crashpad_handler LICENSE product_logo_256.png; do
+        [[ -e brave/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/brave-browser
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -r brave/. "$dest/"
+    rm -rf "$dest/cron" "$dest/apparmor.d" "$dest/default-app-block"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 0755 "$dest"/{brave,brave-browser,chrome-sandbox,chrome_crashpad_handler,chrome-management-service}
+    install -Dm755 brave.sh "$pkgdir/usr/bin/brave"
+    install -Dm644 brave-browser.desktop "$pkgdir/usr/share/applications/brave-browser.desktop"
+    local size
+    for size in 16 24 32 48 64 128 256; do
+        install -Dm644 "brave/product_logo_$size.png" \
+            "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/brave-browser.png"
+    done
+    install -Dm644 brave/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
