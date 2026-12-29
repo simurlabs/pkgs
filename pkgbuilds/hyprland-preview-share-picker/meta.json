@@ -1,0 +1,16 @@
+{
+  "license": "MIT",
+  "redistributable": true,
+  "license_evidence": "https://github.com/WhySoBad/hyprland-preview-share-picker/blob/0ebcd56f4ebc275585aa61199f71aa1b0d81ab51/LICENSE",
+  "upstream": {
+    "type": "github-release",
+    "repo": "WhySoBad/hyprland-preview-share-picker",
+    "version_regex": "^v([0-9]+\\.[0-9]+\\.[0-9]+)$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": ["gtk4", "gtk4-layer-shell"],
+  "reproducible": true,
+  "smoke": ["hyprland-preview-share-picker", "--version"]
+}
