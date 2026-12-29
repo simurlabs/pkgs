@@ -51,14 +51,16 @@ prepare() {
 check() {
     local f
     for f in zen zen-bin libxul.so omni.ja browser/omni.ja application.ini browser/chrome/icons/default/default128.png; do
-        [[ -e zen/$f ]] || {
+        [[ -f zen/$f ]] || {
             echo "the release has no $f" >&2
             return 1
         }
     done
-    # The release is the version this recipe names.
-    grep -Fqx "Version=$pkgver" zen/application.ini || {
-        echo "zen/application.ini does not say Version=$pkgver" >&2
+    # The release is the version this recipe names ([App] Version, literal).
+    local ver
+    ver=$(awk -F= '/^\[/ { app = ($0 == "[App]") } app && $1 == "Version" { print substr($0, 9); exit }' zen/application.ini)
+    [[ $ver == "$pkgver" ]] || {
+        echo "zen/application.ini says [App] Version=$ver, not $pkgver" >&2
         return 1
     }
 }
