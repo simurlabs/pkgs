@@ -21,8 +21,9 @@ pkgdesc='Minimal terminal coding agent (pi) (Simurvan build)'
 arch=(x86_64)
 url='https://github.com/earendil-works/pi'
 license=(MIT)
-depends=(libxcb 'nodejs>=22.19.0')
-makedepends=(jq npm)
+# npm at run time too: pi installs npm-based extensions with it.
+depends=(libxcb 'nodejs>=22.19.0' npm)
+makedepends=(jq)
 options=(!strip !debug)
 source=("$pkgname-$pkgver.tgz::https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-$pkgver.tgz"
         "LICENSE-$pkgver::https://raw.githubusercontent.com/earendil-works/pi/v$pkgver/LICENSE"
@@ -68,6 +69,11 @@ package() {
     chmod 755 "$dest/dist/bundle/cli.js"
     install -d "$pkgdir/usr/bin"
     ln -s "/usr/lib/$pkgname/dist/bundle/cli.js" "$pkgdir/usr/bin/pi"
-    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md
+    # pi reads its README and CHANGELOG from its own root (/changelog, the
+    # system prompt); the documentation directory links to those copies.
+    install -m644 README.md CHANGELOG.md "$dest/"
+    install -d "$pkgdir/usr/share/doc/$pkgname"
+    ln -s "/usr/lib/$pkgname/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    ln -s "/usr/lib/$pkgname/CHANGELOG.md" "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
     install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
