@@ -1,0 +1,57 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Kilo Code CLI (kilo), an open-source terminal coding agent. MIT; it
+# bundles a static bubblewrap for its sandbox (LGPL-2.0-or-later, with that
+# bubblewrap's source and notices shipped beside it).
+#
+# Installed from upstream's prebuilt npm package for this system, the
+# "baseline" build that runs on every x86_64 CPU (upstream's launcher only
+# prefers the AVX2 build when the CPU has it; one 280 MB binary is kept
+# instead of two). Pinned by SHA-256; npm's SHA-512 integrity matches.
+#
+# The binary is a self-contained JavaScript runtime image: stripping it
+# would cut the embedded program, so it is never stripped. /usr/bin/kilo is
+# a small launcher doing what upstream's Node launcher does (point the
+# binary at its tree-sitter grammars) without needing Node.
+
+pkgname=kilocode-cli
+pkgver=7.11.3
+pkgrel=1
+pkgdesc='Kilo Code terminal coding agent (kilo) (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/Kilo-Org/kilocode'
+license=(MIT LGPL-2.0-or-later)
+depends=(glibc)
+makedepends=(jq)
+options=(!strip !debug)
+source=("$pkgname-$pkgver.tgz::https://registry.npmjs.org/@kilocode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-$pkgver.tgz")
+sha256sums=('17630de0d18e5d29cd564e62e39b43413429692e28b00e50be4ce4e84047d6e2')
+
+check() {
+    cd package || return
+    jq -e --arg v "$pkgver" '.version == $v' package.json >/dev/null || {
+        echo "the npm package is not version $pkgver" >&2
+        return 1
+    }
+    [[ $(od -An -tx1 -N4 bin/kilo | tr -d ' \n') == 7f454c46 ]] || {
+        echo "bin/kilo is not an ELF binary" >&2
+        return 1
+    }
+}
+
+package() {
+    cd package || return
+    local dest=$pkgdir/usr/lib/$pkgname
+    install -d "$dest"
+    cp -a --no-preserve=ownership bin "$dest/"
+    find "$dest" -type d -exec chmod 755 {} +
+    find "$dest" -type f -exec chmod 644 {} +
+    chmod 755 "$dest/bin/kilo" "$dest/bin/bwrap" "$dest/bin/kilo-sandbox-seccomp"
+    install -d "$pkgdir/usr/bin"
+    printf '%s\n' '#!/bin/sh' \
+        ": \"\${KILO_TREE_SITTER_WASM_DIR:=/usr/lib/$pkgname/bin/tree-sitter}\"" \
+        'export KILO_TREE_SITTER_WASM_DIR' \
+        "exec /usr/lib/$pkgname/bin/kilo \"\$@\"" >"$pkgdir/usr/bin/kilo"
+    chmod 755 "$pkgdir/usr/bin/kilo"
+    ln -s kilo "$pkgdir/usr/bin/kilocode"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
