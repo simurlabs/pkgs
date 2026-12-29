@@ -268,6 +268,8 @@ if command -v bsdtar >/dev/null; then
         REL=$rel KEY_FPR=$(printf 'A%.0s' {1..40}) PATH="$here/tests/stubs/publish:$PATH" \
             "$here/bin/publish" testing "$@" 2>&1
     }
+    # tree_sums DIR: every file's name and checksum (the test container has no diff).
+    tree_sums() { (cd "$1" && sha256sum -- * | sort); }
     # names RELEASE: the package names its database holds.
     names() { tar -xzOf "$1/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%NAME%$/{n;p}' | sort | xargs; }
     mkdir -p "$pw/in"
@@ -301,7 +303,7 @@ if command -v bsdtar >/dev/null; then
     cp -a "$rel/simurvan-pkgs.db" "$rel/simurvan-pkgs.db.sig" "$pw/disagree-before/"
     st=0; out=$(pub "$rel" "$b") || st=$?
     unit "publish: a channel whose two database names disagree is refused, unchanged" "1 refused unchanged" \
-        "$st $([[ $out == *"do not match"* ]] && echo refused) $(diff -r "$rel" "$pw/disagree-before" >/dev/null && echo unchanged)"
+        "$st $([[ $out == *"do not match"* ]] && echo refused) $([[ $(tree_sums "$rel") == "$(tree_sums "$pw/disagree-before")" ]] && echo unchanged)"
 fi
 
 # Promote: the set fetched before the install test is what is published.

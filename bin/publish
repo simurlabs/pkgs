@@ -40,6 +40,8 @@ listing=$(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].n
     die "cannot list the assets of release $tag"
 mapfile -t assets <<<"$listing"
 has_asset() { printf '%s\n' "${assets[@]}" | grep -qxF "$1"; }
+# Two files with the same bytes, by checksum (the publish job has no diffutils).
+same_bytes() { [[ $(sha256sum <"$1") == "$(sha256sum <"$2")" ]]; }
 # What the channel already has must be read, or the new database would
 # drop it. Each database is published under two names, NAME.tar.gz and
 # the fixed NAME pacman reads: either one is read, each one there must
@@ -59,7 +61,7 @@ read_db() {
         found+=("$n")
     done
     ((${#found[@]})) || return 1
-    if ((${#found[@]} == 2)) && ! cmp -s "$work/got/$base.tar.gz" "$work/got/$base"; then
+    if ((${#found[@]} == 2)) && ! same_bytes "$work/got/$base.tar.gz" "$work/got/$base"; then
         die "$tag's $base.tar.gz and $base do not match; nothing was published (repair the channel by hand)"
     fi
     # Called in a condition, where set -e does not reach: every step checks.
@@ -96,7 +98,7 @@ for p in "$@"; do
     if has_asset "$f"; then
         gh release download "$tag" -R "$GITHUB_REPO" -D "$work/old" -p "$f" ||
             die "cannot download the published $f to compare it"
-        cmp -s "$p" "$work/old/$f" ||
+        same_bytes "$p" "$work/old/$f" ||
             die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
         if [[ ${have[$name]-} == "$ver" ]]; then
             cp "$p" "$work/$f"
