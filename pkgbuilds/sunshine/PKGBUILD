@@ -102,7 +102,7 @@ build() {
         -D FETCHCONTENT_FULLY_DISCONNECTED=ON \
         -D NPM_OFFLINE=ON
     appstreamcli validate --no-net build/dev.lizardbyte.app.Sunshine.metainfo.xml
-    appstream-util validate build/dev.lizardbyte.app.Sunshine.metainfo.xml
+    appstream-util validate --nonet build/dev.lizardbyte.app.Sunshine.metainfo.xml
     desktop-file-validate build/dev.lizardbyte.app.Sunshine.desktop
     desktop-file-validate build/dev.lizardbyte.app.Sunshine.terminal.desktop
     cmake --build build
