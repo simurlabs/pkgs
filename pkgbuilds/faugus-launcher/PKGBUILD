@@ -27,12 +27,14 @@ build() {
 }
 
 check() {
-    # Every Python file parses with the snapshot's Python (nothing written
+    # Every Python module parses with the snapshot's Python (nothing written
     # into the source tree, which meson installs from).
     local f
-    for f in "$pkgname-$pkgver"/faugus/*.py "$pkgname-$pkgver/faugus-launcher"; do
+    for f in "$pkgname-$pkgver"/faugus/*.py; do
         python -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])' "$f" || return 1
     done
+    # The faugus-launcher command is a shell script.
+    sh -n "$pkgname-$pkgver/faugus-launcher"
 }
 
 package() {
