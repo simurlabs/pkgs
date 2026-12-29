@@ -73,15 +73,30 @@ package() {
     # Everything root-owned, nothing setuid or writable by others.
     chmod -R u=rwX,go=rX "$dest"
     chmod 0755 "$dest/localsend_app"
-    # Libraries are found inside the bundle only. Every ELF in the bundle
-    # is checked: a library in lib/ with a foreign RUNPATH gets $ORIGIN (its
-    # neighbours), and anything else still pointing outside fails the build.
+    # Libraries are found inside the bundle only. Every symlink must stay
+    # inside it, and every ELF in it is checked: a library in lib/ with a
+    # foreign RUNPATH gets $ORIGIN (its neighbours), and anything else still
+    # pointing outside fails the build. A failed listing or read fails too.
     # shellcheck disable=SC2016 # the literal $ORIGIN, expanded by the loader
-    local origin='$ORIGIN' f rp
-    local -a elves=()
-    while IFS= read -r -d '' f; do
-        [[ $(head -c 4 "$f" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]] && elves+=("$f")
-    done < <(find "$dest" -type f -print0 | sort -z)
+    local origin='$ORIGIN' f rp magic target
+    local -a links=() files=() elves=()
+    find "$dest" -type l -print0 >"$srcdir/links.lst" || return 1
+    mapfile -d '' -t links <"$srcdir/links.lst"
+    for f in "${links[@]}"; do
+        target=$(readlink "$f") || return 1
+        [[ $target == /* ]] && target=$pkgdir$target || target=${f%/*}/$target
+        target=$(realpath -m "$target") || return 1
+        [[ $target == "$dest"/* ]] || {
+            echo "${f#"$pkgdir"} points outside the bundle ($(readlink "$f"))" >&2
+            return 1
+        }
+    done
+    find "$dest" -type f -print0 >"$srcdir/files.lst" || return 1
+    mapfile -d '' -t files <"$srcdir/files.lst"
+    for f in "${files[@]}"; do
+        magic=$(od -An -tx1 -N4 "$f") || return 1
+        [[ ${magic//[[:space:]]/} == 7f454c46 ]] && elves+=("$f")
+    done
     ((${#elves[@]})) || {
         echo "no ELF files found in the bundle" >&2
         return 1
