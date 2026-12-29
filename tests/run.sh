@@ -319,7 +319,8 @@ pf=$here/.github/workflows/promote.yml
 up=$(grep -n 'actions/upload-artifact' "$pf" | cut -d: -f1 | head -n1)
 it=$(grep -n 'bin/install-test' "$pf" | cut -d: -f1 | head -n1)
 unit "promote workflow: the fetched files are uploaded before the install test runs" "yes" "$( ((up < it)) && echo yes)"
-unit "promote workflow: the publish job publishes only the verified set" "1" "$(grep -c 'bin/promote-verify promote' "$pf")"
+# shellcheck disable=SC2016  # a literal string in the workflow
+unit "promote workflow: the publish job publishes only the verified set" "1" "$(grep -cF 'bin/promote-verify promote "${names[@]}"' "$pf")"
 
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")

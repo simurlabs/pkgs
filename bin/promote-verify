@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Check that DIR holds exactly what bin/promote-fetch fetched for the named
+# packages, byte for byte, and print each package's path. The Promote
+# publish job publishes only these paths: a file that appeared in DIR after
+# the fetch (an install scriptlet runs as root in the test container) is
+# refused, never published.
+#
+#   bin/promote-verify DIR NAME...
+#
+# Each NAME has DIR/NAME.sha256 (sha256sum format), written by the fetch
+# before any package ran, naming one package file of that name and its
+# signature.
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob dotglob
+# shellcheck source=lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+(($# >= 2)) || die "usage: bin/promote-verify DIR NAME..."
+dir=$1
+shift
+declare -A allowed=()
+pkgs=()
+for name in "$@"; do
+    [[ $name =~ ^[a-z0-9][a-z0-9@._+-]*$ ]] || die "'$name' is not a package name"
+    m=$dir/$name.sha256
+    [[ -f $m ]] || die "no manifest $name.sha256 for $name in $dir"
+    allowed[$name.sha256]=1
+    mapfile -t entries < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$m")
+    pkg=
+    for e in "${entries[@]}"; do
+        [[ $e =~ ^[A-Za-z0-9@._+-]+$ && $e != .* ]] || die "$name.sha256 names '$e', not a file in $dir"
+        [[ $e == *.pkg.tar.zst ]] && { [[ -z $pkg ]] || die "$name.sha256 names two packages"; pkg=$e; }
+        allowed[$e]=1
+    done
+    [[ -n $pkg && ${#entries[@]} == 2 && " ${entries[*]} " == *" $pkg.sig "* ]] ||
+        die "$name.sha256 must name one package file and its .sig"
+    (cd "$dir" && sha256sum --quiet --strict -c "$name.sha256") ||
+        die "a file of $name does not match its checksum from the fetch"
+    got=$(bsdtar -xOf "$dir/$pkg" .PKGINFO | sed -n 's/^pkgname = //p')
+    [[ $got == "$name" ]] || die "$pkg is the package '$got', which is not $name"
+    pkgs+=("$dir/$pkg")
+done
+for f in "$dir"/*; do
+    [[ -f $f && ! -L $f && -n ${allowed[${f##*/}]-} ]] || die "$f was not fetched for promotion; nothing is published"
+done
+printf '%s\n' "${pkgs[@]}"
