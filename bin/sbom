@@ -58,7 +58,7 @@ jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
             downloadLocation: (if (.s | split("::")[-1] | test("://")) then (.s | split("::")[-1]) else "NOASSERTION" end),
             filesAnalyzed: false, licenseConcluded: "NOASSERTION", licenseDeclared: "NOASSERTION",
             copyrightText: "NOASSERTION",
-            checksums: (if (.alg != "" and (.h | test("^[0-9a-f]+$"))) then [{algorithm: .alg, checksumValue: .h}] else [] end)}]
+            checksums: ((.h | ascii_downcase) as $h | if (.alg != "" and ($h | test("^[0-9a-f]+$"))) then [{algorithm: .alg, checksumValue: $h}] else [] end)}]
         + [$tools | to_entries[] | {
             SPDXID: "SPDXRef-Build-\(.key)-\(.value | spdxid)",
             name: (.value | sub("-[^-]+-[^-]+-[^-]+$"; "")),

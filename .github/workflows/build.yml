@@ -18,10 +18,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request replaces its older build; main's builds
-# all finish (Publish reads each one).
+# A newer push to a pull request replaces its older build. Main's builds
+# all finish (Publish reads each one, and each plans only its own push), so
+# each gets a group of its own: a shared group would let a newer push
+# replace a pending older one and leave its recipes unbuilt.
 concurrency:
-  group: build-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('build-{0}', github.ref) || format('build-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

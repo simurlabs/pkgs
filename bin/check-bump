@@ -25,14 +25,25 @@ errors=0
 diff=$(git -C "$PKGS_ROOT" diff --name-only "$base"...HEAD -- pkgbuilds/) ||
     die "cannot compare with $base"
 mapfile -t changed < <(cut -d/ -f2 <<<"$diff" | sed '/^$/d' | sort -u)
+# A snapshot move rebuilds every recipe (bin/changed) on other packages, so
+# each one's bytes may change: every recipe that was there must carry a
+# higher version too, or Publish would refuse its file name.
+snapshot_of() { { git -C "$PKGS_ROOT" show "$1:data/build.conf" 2>/dev/null || true; } | sed -n "s/^SNAPSHOT=//p"; }
+was_snap=$(snapshot_of "$base") now_snap=$(snapshot_of HEAD)
+if [[ -n $was_snap && $was_snap != "$now_snap" ]]; then
+    printf 'snapshot moved %s -> %s: every recipe needs a bump\n' "$was_snap" "$now_snap"
+    mapfile -t changed < <(list_recipes)
+fi
 for name in "${changed[@]}"; do
     [[ -f $PKGS_ROOT/pkgbuilds/$name/PKGBUILD ]] || continue # removed
     git -C "$PKGS_ROOT" cat-file -e "$base:pkgbuilds/$name/PKGBUILD" 2>/dev/null || {
         printf 'new %s\n' "$name"
         continue
     }
-    # Only meta.json changed: the package bytes do not change.
-    if ! git -C "$PKGS_ROOT" diff --quiet "$base"...HEAD -- "pkgbuilds/$name" ':!pkgbuilds/*/meta.json'; then
+    # Only meta.json changed: the package bytes do not change (unless the
+    # snapshot moved under it).
+    if [[ -n $was_snap && $was_snap != "$now_snap" ]] ||
+        ! git -C "$PKGS_ROOT" diff --quiet "$base"...HEAD -- "pkgbuilds/$name" ':!pkgbuilds/*/meta.json'; then
         old=$(mktemp -d)
         git -C "$PKGS_ROOT" archive "$base" "pkgbuilds/$name" | tar -x -C "$old"
         was=$(recipe_version "$(recipe_json "$old/pkgbuilds/$name")")
@@ -41,7 +52,11 @@ for name in "${changed[@]}"; do
         if newer "$now" "$was"; then
             printf 'bumped %s %s -> %s\n' "$name" "$was" "$now"
         else
-            printf 'FAIL %s: recipe changed but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            if [[ -n $was_snap && $was_snap != "$now_snap" ]]; then
+                printf 'FAIL %s: the snapshot moved but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            else
+                printf 'FAIL %s: recipe changed but its version %s is not above %s; bump pkgrel\n' "$name" "$now" "$was"
+            fi
             errors=$((errors + 1))
         fi
     fi

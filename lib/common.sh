@@ -45,11 +45,16 @@ recipe_json() {
             }
             out="{}"
             for v in pkgname arch license depends makedepends checkdepends optdepends \
+                     depends_x86_64 makedepends_x86_64 checkdepends_x86_64 optdepends_x86_64 \
+                     depends_aarch64 makedepends_aarch64 checkdepends_aarch64 optdepends_aarch64 \
                      provides replaces conflicts validpgpkeys options \
+                     provides_x86_64 replaces_x86_64 conflicts_x86_64 \
+                     provides_aarch64 replaces_aarch64 conflicts_aarch64 \
                      source source_x86_64 source_aarch64 \
                      sha256sums sha256sums_x86_64 sha256sums_aarch64 \
                      sha512sums sha512sums_x86_64 sha512sums_aarch64 \
-                     b2sums b2sums_x86_64 b2sums_aarch64 md5sums sha1sums; do
+                     b2sums b2sums_x86_64 b2sums_aarch64 md5sums sha1sums \
+                     md5sums_x86_64 md5sums_aarch64 sha1sums_x86_64 sha1sums_aarch64; do
                 out=$(jq -c --arg k "$v" --argjson a "$(arr "$v")" ". + {(\$k): \$a}" <<<"$out")
             done
             jq -c --arg pkgver "${pkgver-}" --arg pkgrel "${pkgrel-}" --arg epoch "${epoch-}" \
@@ -153,6 +158,35 @@ ldd_own_undefined() {
         obj=${obj%)}
         sym=${sym%%$'\t'*}
         [[ $obj == "$file" ]] && printf '%s\n' "$sym"
+    done
+    return 0
+}
+
+# The undefined symbols from `ldd -r PROGRAM` (on stdin) that stop the
+# program from starting: its own, and those of a library it loads that
+# binds now (BIND_NOW or NOW: the loader resolves every symbol at load).
+# A lazily bound library's are left out: only a call into them would fail,
+# and the library's own check notes them.
+ldd_fatal_undefined() {
+    local file=$1 line sym obj dyn
+    declare -A bindnow=()
+    while IFS= read -r line; do
+        [[ $line == "undefined symbol: "* ]] || continue
+        sym=${line#undefined symbol: }
+        obj=${sym##*$'\t'(}
+        obj=${obj%)}
+        sym=${sym%%$'\t'*}
+        if [[ $obj == "$file" ]]; then
+            printf '%s\n' "$sym"
+            continue
+        fi
+        if [[ -z ${bindnow[$obj]-} ]]; then
+            bindnow[$obj]=no
+            # Read whole, then matched: no pipe into grep -q under pipefail.
+            dyn=$(readelf -dW "$obj" 2>/dev/null || true)
+            grep -qE '\((FLAGS|FLAGS_1)\).*\b(BIND_NOW|NOW)\b' <<<"$dyn" && bindnow[$obj]=yes
+        fi
+        [[ ${bindnow[$obj]} == yes ]] && printf '%s\n' "$sym"
     done
     return 0
 }

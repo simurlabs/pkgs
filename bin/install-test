@@ -114,9 +114,14 @@ for p in "${files[@]}"; do
             fail "ldd: $f needs a library nothing provides: $(grep 'not found' <<<"$lout" | awk '{print $1}' | sort -u | tr '\n' ' ')"
         fi
         own=$(ldd_own_undefined "$f" <<<"$lout")
-        if [[ -n $own ]] && readelf -lW "$f" 2>/dev/null | grep -q 'Requesting program interpreter'; then
-            undefined=$((undefined + 1))
-            fail "ldd -r: program $f has undefined symbols: $(head -n 3 <<<"$own" | tr '\n' ' ')"
+        if readelf -lW "$f" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+            # A program: its own symbols, and those of a bind-now library it
+            # loads, keep it from starting.
+            fatal=$(ldd_fatal_undefined "$f" <<<"$lout")
+            if [[ -n $fatal ]]; then
+                undefined=$((undefined + 1))
+                fail "ldd -r: program $f has undefined symbols: $(head -n 3 <<<"$fatal" | tr '\n' ' ')"
+            fi
         elif [[ -n $own ]]; then
             say "- note: library $f has $(wc -l <<<"$own") undefined symbol(s) (taken from what loads it)"
         fi

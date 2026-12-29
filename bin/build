@@ -65,7 +65,8 @@ while read -r fpr; do
 done < <(recipe_json "$dir" | jq -r '.validpgpkeys[]')
 
 # Build dependencies, from the snapshot.
-mapfile -t deps < <(jq -r '.depends[], .makedepends[], .checkdepends[]' <<<"$json")
+mapfile -t deps < <(jq -r '.depends[], .makedepends[], .checkdepends[],
+    .depends_x86_64[], .makedepends_x86_64[], .checkdepends_x86_64[]' <<<"$json")
 ((${#deps[@]} == 0)) || pacman_install --asdeps "${deps[@]}"
 
 # Nothing from makepkg's defaults that changes per machine: no debug

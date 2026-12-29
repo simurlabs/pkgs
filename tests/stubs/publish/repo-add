@@ -22,3 +22,8 @@ gpg --detach-sign -o "$db.sig" "$db"
 files=${db%.db.tar.gz}.files.tar.gz
 cp "$db" "$files"
 gpg --detach-sign -o "$files.sig" "$files"
+# Like the real repo-add: the fixed names are links to the archives.
+base=${db%.tar.gz}
+ln -sf "${db##*/}" "$base" && ln -sf "${db##*/}.sig" "$base.sig"
+fbase=${files%.tar.gz}
+ln -sf "${files##*/}" "$fbase" && ln -sf "${files##*/}.sig" "$fbase.sig"

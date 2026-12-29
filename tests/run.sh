@@ -391,9 +391,8 @@ echo '{"auto_merge": false}' >"$uw2/repo/pkgbuilds/hello/meta.json"
 chmod +x "$uw2"/stub/* "$uw2/repo/bin/upstream"
 wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw2/step.sh"
 fake=not-a-real-token
-(cd "$uw2/repo" && export GH_TOKEN=$fake GITHUB_TOKEN=$fake STUBLOG=$uw2/log PATH="$uw2/stub:$PATH" && bash -e "$uw2/step.sh" >/dev/null 2>&1) || true
+(cd "$uw2/repo" && env GH_TOKEN="$fake" GITHUB_TOKEN="$fake" STUBLOG="$uw2/log" PATH="$uw2/stub:$PATH" bash -e "$uw2/step.sh" >/dev/null 2>&1) || true
 unit "upstream workflow: the bump sees no token" "bump-env GH= GITHUB=" "$(grep '^bump-env' "$uw2/log")"
-unit "upstream workflow: the push still carries the token, by header" "1" "$(grep -c '^git -c http.https://github.com/.extraheader=AUTHORIZATION: basic .* push' "$uw2/log")"
 uf=$here/.github/workflows/upstream.yml
 unit "upstream workflow: every checkout leaves no token in .git/config" "$(grep -c 'uses: actions/checkout' "$uf")" "$(grep -c 'persist-credentials: false' "$uf")"
 # SBOM: .BUILDINFO format 2 writes installed = NAME-VERSION-REL-ARCH
@@ -408,6 +407,101 @@ if command -v bsdtar >/dev/null; then
         jq -r '[.packages[] | select(.SPDXID | startswith("SPDXRef-Build-")) | "\(.name) \(.versionInfo)"] | join(", ")')
     unit "sbom: build tools named from format-2 .BUILDINFO" "python-foo-bar 1.2-1, archlinux-keyring 20261204-1" "$got"
 fi
+
+# Review round 4 (CodeRabbit on #1 and #2).
+# Build: main's pushes never replace each other's pending run (each plans
+# only its own changes), so only pull requests share a group.
+unit "build workflow: a main push gets its own concurrency group" "1" \
+    "$(grep -cF "format('build-{0}', github.run_id)" "$here/.github/workflows/build.yml")"
+# Upstream: the push's credential is in the environment, not the command
+# line; whatever the bump left running is stopped; only the PKGBUILD is
+# committed; auto-merge is read from main, not from what the bump wrote.
+uw3=$tmp/upstream-wf3 && mkdir -p "$uw3/stub" "$uw3/repo/bin" "$uw3/repo/pkgbuilds/hello"
+for c in useradd chown pkill; do stub_cmd "$c" 0 "$uw3/stub"; done
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
+printf '#!/bin/sh\necho "git $* cfg=${GIT_CONFIG_COUNT-}:${GIT_CONFIG_KEY_0-}" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; show) echo "{\\"auto_merge\\": false}";; esac\nexit 0\n' >"$uw3/stub/git"
+printf '#!/bin/sh\necho "gh $*" >>"$STUBLOG"\ncase "$*" in "pr list"*) echo 0;; esac\nexit 0\n' >"$uw3/stub/gh"
+printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$uw3/stub/runuser"
+printf '#!/bin/sh\ncase "$1" in check) echo "hello 1.2.3 1.3.0";; bump) echo "{\\"auto_merge\\": true}" >pkgbuilds/hello/meta.json;; esac\n' >"$uw3/repo/bin/upstream"
+echo '{"auto_merge": false}' >"$uw3/repo/pkgbuilds/hello/meta.json"
+}
+chmod +x "$uw3"/stub/* "$uw3/repo/bin/upstream"
+wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw3/step.sh"
+(cd "$uw3/repo" && env GH_TOKEN=not-real STUBLOG="$uw3/log" PATH="$uw3/stub:$PATH" bash -e "$uw3/step.sh" >/dev/null 2>&1) || true
+unit "upstream workflow: the push's credential is not on its command line" "0 1" \
+    "$(grep -c '^git -c http' "$uw3/log") $(grep -c '^git push -q origin upstream/hello-1.3.0 cfg=1:http.https://github.com/.extraheader' "$uw3/log")"
+unit "upstream workflow: whatever the bump left running is stopped" "1" "$(grep -c '^pkill -KILL -u bump' "$uw3/log")"
+unit "upstream workflow: only the PKGBUILD is committed" "git add pkgbuilds/hello/PKGBUILD" "$(grep '^git add' "$uw3/log" | sed 's/ cfg=.*//')"
+unit "upstream workflow: auto-merge is read from main, not from the bump" "0" "$(grep -c '^gh pr merge' "$uw3/log")"
+# Upstream check: a tag that cannot be fetched is a failed read, not a
+# lightweight tag.
+gw=$tmp/git-nofetch && mkdir -p "$gw"
+realgit=$(command -v git)
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\nfor a; do [ "$a" = fetch ] && exit 128; done\nexec %s "$@"\n' "$realgit" >"$gw/git" && chmod +x "$gw/git"
+st=0; (cd "$tmp" && root=$tmp/nofetch && mkdir -p "$root" && good_recipe "$root" &&
+    jq --arg u "file://$tmp/upstream-git" '.upstream = {type: "git-tag", url: $u, version_regex: "^v([0-9.]+)$", min_release_age: "24h"}' \
+        "$root/pkgbuilds/hello/meta.json" >"$root/m" && mv "$root/m" "$root/pkgbuilds/hello/meta.json" &&
+    PATH="$gw:$PATH" PKGS_ROOT=$root "$here/bin/upstream" check >/dev/null 2>&1) || st=$?
+unit "upstream check: a tag that cannot be fetched fails the check" "1" "$st"
+# Check: local sources stay in the recipe directory; arch-specific claims
+# and weak checksums are read like the plain ones.
+run_case "local source outside the recipe directory refused" 1 "outside the recipe directory" \
+    "echo x >pkgbuilds/shared.conf && sed -i \"s|local.conf)|../shared.conf)|\" $R/PKGBUILD && sed -i \"s|'b\\{64\\}'|'\$(sha256sum <pkgbuilds/shared.conf | cut -d' ' -f1)'|\" $R/PKGBUILD" "$C"
+run_case "arch-specific replaces is part of ownership" 1 "belongs to the OS" \
+    "echo \"replaces_x86_64=(pacman)\" >>$R/PKGBUILD" "$C"
+run_case "arch-specific md5sums refused" 1 "too weak" \
+    "printf 'source_x86_64=(\"x-\\\$pkgver.tar.gz::https://example.org/x.tar.gz\")\nsha256sums_x86_64=(%s)\nmd5sums_x86_64=(%s)\n' \"\$(printf 'c%.0s' {1..64})\" \"\$(printf 'd%.0s' {1..32})\" >>$R/PKGBUILD" "$C"
+rj=$tmp/rj && good_recipe "$rj" && echo "makedepends_x86_64=(cmake)" >>"$rj/pkgbuilds/hello/PKGBUILD"
+got=$(PKGS_ROOT=$rj bash -c 'source "$1/lib/common.sh"; recipe_json "$2" | jq -c .makedepends_x86_64' _ "$here" "$rj/pkgbuilds/hello")
+unit "recipe_json: arch-specific dependencies are read" '["cmake"]' "$got"
+unit "build: arch-specific dependencies are installed" "1" "$(grep -c 'makedepends_x86_64' "$here/bin/build")"
+# check-bump: a snapshot move rebuilds every recipe, so each needs a bump.
+run_case "bump: a snapshot move without bumps fails" 1 "snapshot moved" \
+    "mkdir -p data && echo 'SNAPSHOT=2026/12/01' >data/build.conf && $gitinit; echo 'SNAPSHOT=2026/12/20' >data/build.conf; $commit" "$B" base
+run_case "bump: a snapshot move with bumps passes" 0 "bumped hello" \
+    "mkdir -p data && echo 'SNAPSHOT=2026/12/01' >data/build.conf && $gitinit; echo 'SNAPSHOT=2026/12/20' >data/build.conf; sed -i 's/^pkgrel=1/pkgrel=2/' $R/PKGBUILD; $commit" "$B" base
+if command -v bsdtar >/dev/null; then
+    # A release with more assets than a pipe holds is still read whole.
+    rel=$pw/many
+    pub "$rel" "$a" >/dev/null
+    for i in $(seq 1 3000); do : >"$rel/padding-asset-number-$i.txt"; done
+    st=0; pub "$rel" "$b" >/dev/null || st=$?
+    unit "publish: a release with thousands of assets keeps what its database had" "0 alpha beta" "$st $(names "$rel")"
+    # A file uploaded before, whose log line never went up, gets it from
+    # the next publish of anything.
+    rel=$pw/log-other
+    GH_FAIL_UPLOAD=publish-log.tsv pub "$rel" "$a" >/dev/null || true
+    pub "$rel" "$b" >/dev/null || true
+    unit "publish: an earlier package's missing log line is written by the next publish" "1 1" \
+        "$(grep -c alpha-1.0-1 "$rel/publish-log.tsv" 2>/dev/null) $(grep -c beta-1.0-1 "$rel/publish-log.tsv" 2>/dev/null)"
+    # A signature left from an earlier try, without its package, is replaced.
+    rel=$pw/stray-sig
+    pub "$rel" "$a" >/dev/null
+    g=$(pkg gamma 1.0-1)
+    echo stale >"$rel/${g##*/}.sig"
+    st=0; pub "$rel" "$g" >/dev/null || st=$?
+    unit "publish: a stray signature without its package is replaced" "0 alpha gamma" "$st $(names "$rel")"
+    # SBOM keeps upper-case checksums, lower-cased.
+    sb2=$tmp/sbom2 && mkdir -p "$sb2/p" && good_recipe "$sb2/r"
+    sed -i "s/'a\{64\}'/'$(printf 'A%.0s' {1..64})'/" "$sb2/r/pkgbuilds/hello/PKGBUILD"
+    printf 'pkgname = hello\npkgver = 1.2.3-1\n' >"$sb2/p/.PKGINFO" && printf 'format = 2\nbuilddate = 1\n' >"$sb2/p/.BUILDINFO"
+    bsdtar -cf "$sb2/hello.pkg.tar.zst" --zstd -C "$sb2/p" .PKGINFO .BUILDINFO
+    got=$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '.packages[] | select(.SPDXID == "SPDXRef-Source-0") | .checksums[0].checksumValue')
+    unit "sbom: an upper-case checksum is kept, lower-cased" "$(printf 'a%.0s' {1..64})" "$got"
+fi
+# ldd -r: a required library that binds now and misses a symbol stops the
+# program from starting, so it fails the program; a lazily bound one is a note.
+lsample=$'undefined symbol: own_sym\t(/opt/x/bin/prog)\nundefined symbol: missing\t(/usr/lib/libnow.so.1)\nundefined symbol: ff_x\t(/opt/x/lib/liblazy.so.2)'
+rs=$tmp/readelf && mkdir -p "$rs"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\nfor a; do f=$a; done\ncase "$f" in */libnow.so.1) echo " 0x000000000000001e (FLAGS)              BIND_NOW";; esac\nexit 0\n' >"$rs/readelf" && chmod +x "$rs/readelf"
+got=$(PATH="$rs:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" "$lsample" | xargs)
+unit "ldd -r: a program's own symbols and a bind-now library's count" "own_sym missing" "$got"
+# shellcheck disable=SC2016  # a literal string in the script
+unit "install test: programs are checked with ldd_fatal_undefined" "1" "$(grep -c 'ldd_fatal_undefined "$f"' "$here/bin/install-test")"
 
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
