@@ -9,7 +9,8 @@
 #
 # A release counts only if its whole tag matches upstream.version_regex;
 # the regex's first group is the version. Pre-releases and drafts never
-# count. GITHUB_TOKEN, when set, is used for the GitHub API.
+# count (nor GitLab's upcoming releases). GITHUB_TOKEN, when set, is used
+# for the GitHub API.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 # shellcheck source=lib/common.sh
@@ -67,6 +68,24 @@ candidates() {
                     | select(.tag_name | test($re))
                     | (.tag_name | match($re).captures[0].string) as $v | select($v != null)
                     | "\($v)\t\(.published_at | fromdateiso8601)\t\(.tag_name)"' <<<"$body" || return 1
+                (($(jq length <<<"$body") == 100)) || break
+            done
+            ;;
+        gitlab-release)
+            # GitLab's releases API: released_at dates a release even when
+            # its tag is lightweight. PKGS_GITLAB_API points tests elsewhere.
+            local project enc api page body
+            project=$(jq -r '.upstream.project' "$meta")
+            enc=$(jq -rn --arg p "$project" '$p | @uri')
+            api=${PKGS_GITLAB_API:-https://gitlab.com/api/v4}
+            for ((page = 1; ; page++)); do
+                ((page <= 100)) || return 1
+                body=$(curl -fsSL "$api/projects/$enc/releases?per_page=100&page=$page") || return 1
+                jq -r --arg re "$re" '.[] | select(.upcoming_release | not)
+                    | select(.tag_name | test($re))
+                    | (.tag_name | match($re).captures[0].string) as $v | select($v != null)
+                    | (.released_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) as $t
+                    | "\($v)\t\($t)\t\(.tag_name)"' <<<"$body" || return 1
                 (($(jq length <<<"$body") == 100)) || break
             done
             ;;
