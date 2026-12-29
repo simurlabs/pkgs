@@ -188,8 +188,23 @@ got=$(bash -c 'source "$1/lib/common.sh"; tag_version "^v([0-9.]+)$" v1.4.2; tag
 unit "upstream: the first group of a whole-tag match is the version" "1.4.2" "$got"
 got=$(bash -c 'source "$1/lib/common.sh"; duration_seconds 08h; duration_seconds 2d' _ "$here")
 unit "upstream: min_release_age is decimal (08h)" $'28800\n172800' "$got"
-got=$(PKGS_CONTAINER_MARKERS="/nonexistent/.dockerenv" bash -c 'source "$1/lib/common.sh"; in_arch_container && echo yes || echo no' _ "$here")
-unit "a host (no container marker) is never treated as a build container" "no" "$got"
+if ((EUID != 0)); then
+    got=$(bash -c 'source "$1/lib/common.sh"; in_arch_container && echo yes || echo no' _ "$here")
+    unit "a non-root shell is never a build container" "no" "$got"
+fi
+got=$(sed -n '/^in_arch_container()/,/^}/p' "$here/lib/common.sh" | grep -c 'PKGS_\|\$[{]*[A-Z_]*MARKER' || true)
+unit "the container check cannot be redirected by the environment" "0" "$got"
+got=$(sed -n '/^in_arch_container()/,/^}/p' "$here/lib/common.sh" | grep -c '/.dockerenv\|/run/.containerenv')
+unit "the container check needs a container marker" "1" "$got"
+# Git tags are dated by their commit, so min_release_age holds for them too.
+up=$tmp/upstream-git && mkdir -p "$up" && (
+    cd "$up" && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m old &&
+        GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" git -c user.name=t -c user.email=t@t commit -q --allow-empty -m v13 &&
+        git tag v1.3.0 && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m v14 && git tag v1.4.0
+)
+run_case "upstream check: a git tag younger than min_release_age waits" 0 "hello 1.2.3 1.3.0" \
+    "jq --arg u 'file://$up' '.upstream = {type: \"git-tag\", url: \$u, version_regex: \"^v([0-9.]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json" \
+    "$here/bin/upstream" check
 if command -v bsdtar >/dev/null; then
     run_case "package: a sticky world-writable file is refused" 1 "writable by everyone" \
         "$mkpkg && chmod 1777 p/usr/bin/hello && $tarit" "$P" hello.pkg.tar.zst
