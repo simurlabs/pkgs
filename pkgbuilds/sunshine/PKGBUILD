@@ -12,7 +12,7 @@
 #     built in (the snapshot's Boost version never changes the result);
 #   * the web interface's npm packages come from package-lock.json
 #     (npm ci --ignore-scripts, integrity-checked) in prepare(); configure
-#     and build then run with downloads switched off.
+#     and build then run with downloads switched off (npm offline).
 #
 # The distribution's compiler flags are kept whole, -Werror=format-security
 # included (upstream's own recipe removes it).
@@ -79,9 +79,10 @@ prepare() {
 
 build() {
     export BRANCH=master BUILD_VERSION=$pkgver COMMIT=$_commit
-    # The web interface builds from the cache prepare() filled: offline and
-    # without package scripts, set here because upstream's CMake passes both
-    # flags to npm as one argument, which npm ignores.
+    # The web interface builds from the cache prepare() filled, offline and
+    # without package scripts. Offline is set through npm's environment, not
+    # upstream's NPM_OFFLINE: that joins both flags into one argument, which
+    # npm rejects.
     export npm_config_cache="$srcdir/npm-cache" npm_config_offline=true npm_config_ignore_scripts=true
     # Upstream builds with -Werror (kept). The snapshot's OpenSSL is newer
     # than the one this release was written against and marks some calls
@@ -103,8 +104,7 @@ build() {
         -D FFMPEG_PREPARED_BINARIES="$srcdir/ffmpeg" \
         -D CMAKE_DISABLE_FIND_PACKAGE_Boost=ON \
         -D FETCHCONTENT_SOURCE_DIR_BOOST="$srcdir/boost-$_boost" \
-        -D FETCHCONTENT_FULLY_DISCONNECTED=ON \
-        -D NPM_OFFLINE=ON
+        -D FETCHCONTENT_FULLY_DISCONNECTED=ON
     appstreamcli validate --no-net build/dev.lizardbyte.app.Sunshine.metainfo.xml
     appstream-util validate --nonet build/dev.lizardbyte.app.Sunshine.metainfo.xml
     desktop-file-validate build/dev.lizardbyte.app.Sunshine.desktop
