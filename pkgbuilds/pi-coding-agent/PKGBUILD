@@ -1,0 +1,79 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Pi, a minimal terminal coding agent (pi). MIT.
+# Installed from the npm release tarball (pinned by SHA-256; npm's own
+# SHA-512 integrity for it matches), with its runtime dependencies from the
+# package-lock.json kept in this recipe: npm ci, production only, no package
+# scripts, every package checked against the lock's integrity hash.
+#
+# The lock was made from the release's package.json with devDependencies and
+# scripts removed (npm cannot resolve the dev workspace links outside the
+# upstream repository); prepare() removes the same two keys, so npm ci sees
+# exactly the manifest the lock was made from. A new release needs a new
+# lock: bin/upstream bump alone leaves npm ci failing on the mismatch.
+#
+# Prebuilt native modules for other systems and CPUs are dropped; only the
+# linux-x64 one stays.
+
+pkgname=pi-coding-agent
+pkgver=1.12.0
+pkgrel=1
+pkgdesc='Minimal terminal coding agent (pi) (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/earendil-works/pi'
+license=(MIT)
+# npm at run time too: pi installs npm-based extensions with it.
+depends=(libxcb 'nodejs>=22.19.0' npm)
+makedepends=(jq)
+options=(!strip !debug)
+source=("$pkgname-$pkgver.tgz::https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-$pkgver.tgz"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/earendil-works/pi/v$pkgver/LICENSE"
+        package-lock.json)
+noextract=("$pkgname-$pkgver.tgz")
+sha256sums=('a5fc1fe385c0860780dac88ae5cd94282b099ec5da7ee397b11582de5713bf12'
+            '4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7'
+            '74c7d0ac15a31fb240390021ffd0409536e0bd21ca0a8fea7131cce074e1a943')
+
+prepare() {
+    rm -rf package
+    bsdtar --no-same-owner -xf "$pkgname-$pkgver.tgz"
+    cd package || return
+    jq 'del(.devDependencies, .scripts)' package.json >package.json.new
+    mv package.json.new package.json
+    cp "$srcdir/package-lock.json" package-lock.json
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --cache "$srcdir/npm-cache"
+    # Native prebuilds for other systems and CPUs.
+    local d
+    while IFS= read -r -d '' d; do
+        rm -rf "$d"
+    done < <(find node_modules -type d -path '*/prebuilds/*' -prune ! -name 'linux-x64*' -print0)
+    while IFS= read -r -d '' d; do
+        rm -rf "$d"
+    done < <(find node_modules -type d -path '*/native/*' \( -name darwin -o -name win32 \) -prune -print0)
+}
+
+check() {
+    cd package || return
+    [[ $(node dist/bundle/cli.js --version) == "$pkgver" ]] || {
+        echo "pi does not report $pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    cd package || return
+    local dest=$pkgdir/usr/lib/$pkgname
+    install -d "$dest"
+    cp -a --no-preserve=ownership package.json package-lock.json dist docs examples schemas node_modules "$dest/"
+    find "$dest" -type d -exec chmod 755 {} +
+    find "$dest" -type f -exec chmod 644 {} +
+    chmod 755 "$dest/dist/bundle/cli.js"
+    install -d "$pkgdir/usr/bin"
+    ln -s "/usr/lib/$pkgname/dist/bundle/cli.js" "$pkgdir/usr/bin/pi"
+    # pi reads its README and CHANGELOG from its own root (/changelog, the
+    # system prompt); the documentation directory links to those copies.
+    install -m644 README.md CHANGELOG.md "$dest/"
+    install -d "$pkgdir/usr/share/doc/$pkgname"
+    ln -s "/usr/lib/$pkgname/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    ln -s "/usr/lib/$pkgname/CHANGELOG.md" "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+    install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
