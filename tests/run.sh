@@ -641,6 +641,17 @@ printf '#!/bin/sh\ncase "$*" in\n  *-D*) echo "000000003fd8  000200000006 R_X86_
 got=$(env PATH="$rs4:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" $'undefined symbol: missing_data, version VERSION_1\t(/opt/x/lib/libdata.so.1)' | xargs)
 unit "ldd -r: a versioned data relocation in a lazy library is fatal" "missing_data" "$got"
 
+# Review round 10 (Greptile on #2): the files database catches up on a
+# package that is not in this publish's arguments.
+if command -v bsdtar >/dev/null; then
+    rel=$pw/files-lag
+    pub "$rel" "$a" >/dev/null
+    GH_FAIL_UPLOAD=simurvan-pkgs.files.tar.gz pub "$rel" "$b" >/dev/null 2>&1 || true
+    st=0; pub "$rel" "$a" >/dev/null 2>&1 || st=$?
+    fnames=$(tar -xzOf "$rel/simurvan-pkgs.files.tar.gz" --wildcards '*/desc' | sed -n '/^%NAME%$/{n;p}' | sort | xargs)
+    unit "publish: the files database catches up on a package this publish does not carry" "0 alpha beta" "$st $fnames"
+fi
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
