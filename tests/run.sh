@@ -503,6 +503,16 @@ unit "ldd -r: a program's own symbols and a bind-now library's count" "own_sym m
 # shellcheck disable=SC2016  # a literal string in the script
 unit "install test: programs are checked with ldd_fatal_undefined" "1" "$(grep -c 'ldd_fatal_undefined "$f"' "$here/bin/install-test")"
 
+# Review round 5 (Greptile on #1 and #2): a retry of the same publish logs
+# its own source commit, not "repaired".
+if command -v bsdtar >/dev/null; then
+    rel=$pw/log-commit
+    GH_FAIL_UPLOAD=publish-log.tsv GITHUB_SHA=c0ffee pub "$rel" "$a" >/dev/null || true
+    GITHUB_SHA=c0ffee pub "$rel" "$a" >/dev/null || true
+    unit "publish: a retry logs the source commit of its own files" "c0ffee" \
+        "$(awk -F'\t' '$3 ~ /^alpha-1.0-1/ {print $5}' "$rel/publish-log.tsv" 2>/dev/null | xargs)"
+fi
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
