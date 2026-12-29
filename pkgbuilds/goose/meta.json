@@ -11,5 +11,9 @@
   "release_ring": "fast",
   "auto_merge": false,
   "rebuild_on": [],
-  "smoke": ["goose", "--version"]
+  "smoke": [
+    "goose",
+    "--version"
+  ],
+  "reproducible": true
 }

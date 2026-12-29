@@ -10,5 +10,7 @@
   },
   "release_ring": "fast",
   "auto_merge": false,
-  "rebuild_on": []
+  "rebuild_on": [],
+  "bundled_libraries": true,
+  "reproducible": true
 }

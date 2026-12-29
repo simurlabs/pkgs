@@ -16,5 +16,6 @@
   "smoke": [
     "yay",
     "--version"
-  ]
+  ],
+  "reproducible": true
 }

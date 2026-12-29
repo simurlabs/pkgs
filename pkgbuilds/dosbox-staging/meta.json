@@ -11,5 +11,9 @@
   "release_ring": "fast",
   "auto_merge": false,
   "rebuild_on": [],
-  "smoke": ["dosbox-staging", "--version"]
+  "smoke": [
+    "dosbox-staging",
+    "--version"
+  ],
+  "reproducible": true
 }
