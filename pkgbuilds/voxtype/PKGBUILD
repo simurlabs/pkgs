@@ -98,7 +98,10 @@ check() {
     if ! bwrap --ro-bind / / true 2>/dev/null; then
         skip=(--skip meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home)
     fi
-    CARGO_TARGET_DIR=target cargo test --frozen --release --lib --bins --tests \
+    # Debug profile: the integration tests build their own voxtype binary,
+    # which in the release profile would replace the packaged daemon with
+    # one lacking the GGUF features.
+    CARGO_TARGET_DIR=target cargo test --frozen --lib --bins --tests \
         --features "$_features_companion" -- "${skip[@]}"
     target/release/voxtype --version | grep -Fq "$pkgver" || {
         echo "the built voxtype does not report $pkgver" >&2

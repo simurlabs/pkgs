@@ -7,10 +7,14 @@
 
 _lib=/usr/lib/voxtype
 
+# Ours: the link's target, made absolute from /usr/bin and normalised
+# (it need not exist), lies inside /usr/lib/voxtype.
 _ours() {
     local t
     [ -L /usr/bin/voxtype ] || return 1
     t=$(readlink -- /usr/bin/voxtype) || return 1
+    case $t in /*) ;; *) t=/usr/bin/$t ;; esac
+    t=$(realpath -m -- "$t") || return 1
     case $t in "$_lib"/*) return 0 ;; *) return 1 ;; esac
 }
 
