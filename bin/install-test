@@ -12,7 +12,9 @@
 #      paths (globs) to leave out, each with a reason;
 #   4. meta.json "smoke", when set, runs as an ordinary user (for example
 #      ["goose", "--version"]);
-#   5. namcap, reported only.
+#   5. namcap, reported only;
+#   6. the snapshot's own repositories must not carry a package of the
+#      same name: a recipe here never shadows one of theirs.
 #
 #   bin/install-test [--report FILE] RECIPE_NAME FILE.pkg.tar.zst...
 #
@@ -68,6 +70,9 @@ ignored() {
 
 for p in "${files[@]}"; do
     pkg=$(bsdtar -xOf "$p" .PKGINFO | sed -n 's/^pkgname = //p')
+    if repo=$(pacman -Sp --print-format '%r/%n %v' "$pkg" 2>/dev/null) && [[ -n $repo ]]; then
+        fail "the snapshot already carries $repo; a recipe here must not shadow it"
+    fi
     if out=$(pacman -Qkk "$pkg" 2>&1); then
         say "- pacman -Qkk $pkg: clean"
     else
