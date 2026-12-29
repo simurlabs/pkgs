@@ -515,6 +515,7 @@ fi
 # build or publish GitHub replaced while pending is caught up by the next.
 unit "build workflow: main builds share one group again" "1" \
     "$(grep -cF "group: build-\${{ github.ref }}" "$here/.github/workflows/build.yml")"
+# shellcheck disable=SC2016  # a literal string in the workflow
 unit "build workflow: a main push plans what the channel lacks" "1" \
     "$(grep -c 'm=$(bin/changed --unpublished' "$here/.github/workflows/build.yml")"
 up6=$tmp/unpub && good_recipe "$up6" && good_recipe "$up6" beta && good_recipe "$up6" gamma
