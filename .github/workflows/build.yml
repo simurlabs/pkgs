@@ -42,9 +42,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - id: plan
+      - name: What to build
+        id: plan
         env:
           EVENT: ${{ github.event_name }}
+          PUBLISH_ENABLED: ${{ vars.PUBLISH_ENABLED }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
           INPUT: ${{ inputs.packages }}
@@ -53,12 +55,24 @@ jobs:
           case $EVENT in
             pull_request) m=$(bin/changed "origin/$BASE_REF") ;;
             push)
-              # What testing holds now (none before publishing starts).
-              . data/publish.conf
-              curl -fsSL -o channel.db.tar.gz \
-                "https://github.com/$GITHUB_REPO/releases/download/${RELEASE_PREFIX}testing/$REPO_NAME.db.tar.gz" ||
-                rm -f channel.db.tar.gz
-              m=$(bin/changed --unpublished channel.db.tar.gz "$BEFORE") ;;
+              if [ "${PUBLISH_ENABLED:-}" != true ]; then
+                # Nothing is published, so nothing waits to be caught up.
+                m=$(bin/changed "$BEFORE" 2>/dev/null || bin/changed --all)
+              else
+                # Everything testing does not hold yet is planned, so a run
+                # GitHub replaced while it waited leaves nothing behind. The
+                # channel database must be read: no channel yet (404) means
+                # it holds nothing; any other answer fails the plan (re-run).
+                . data/publish.conf
+                code=$(curl -sSL --retry 3 --retry-all-errors -o channel.db.tar.gz -w '%{http_code}' \
+                  "https://github.com/$GITHUB_REPO/releases/download/${RELEASE_PREFIX}testing/$REPO_NAME.db.tar.gz") || code=000
+                case $code in
+                  200) ;;
+                  404) rm -f channel.db.tar.gz ;;
+                  *) echo "::error::cannot read the testing channel's database (HTTP $code); re-run this build"; exit 1 ;;
+                esac
+                m=$(bin/changed --unpublished channel.db.tar.gz "$BEFORE")
+              fi ;;
             *) read -ra names <<<"$INPUT"; m=$(bin/changed "${names[@]}") ;;
           esac
           echo "matrix=$m" >>"$GITHUB_OUTPUT"
