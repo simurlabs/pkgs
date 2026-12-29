@@ -98,11 +98,14 @@ check() {
     if ! bwrap --ro-bind / / true 2>/dev/null; then
         skip=(--skip meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home)
     fi
-    # Debug profile: the integration tests build their own voxtype binary,
-    # which in the release profile would replace the packaged daemon with
-    # one lacking the GGUF features.
-    CARGO_TARGET_DIR=target cargo test --frozen --lib --bins --tests \
-        --features "$_features_companion" -- "${skip[@]}"
+    # Release profile with exactly the CPU daemon's features: everything is
+    # already built, so only the test harnesses compile, and the voxtype
+    # binary the integration tests use is the packaged one, unchanged (a
+    # different feature set would rebuild it in place without GGUF). A debug
+    # profile would recompile every dependency, whisper.cpp included, and
+    # with two builds per run that exceeds the CI time limit.
+    CARGO_TARGET_DIR=target cargo test --frozen --release --lib --bins --tests \
+        --features "$_gguf" -- "${skip[@]}"
     target/release/voxtype --version | grep -Fq "$pkgver" || {
         echo "the built voxtype does not report $pkgver" >&2
         return 1
