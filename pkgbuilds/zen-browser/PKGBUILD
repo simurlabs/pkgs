@@ -57,7 +57,7 @@ check() {
         }
     done
     # The release is the version this recipe names.
-    grep -qx "Version=$pkgver" zen/application.ini || {
+    grep -Fqx "Version=$pkgver" zen/application.ini || {
         echo "zen/application.ini does not say Version=$pkgver" >&2
         return 1
     }
