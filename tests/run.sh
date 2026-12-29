@@ -513,8 +513,10 @@ fi
 # Main builds are serial again (one group, nothing cancelled), and a main
 # push plans every recipe the testing channel does not have yet, so a
 # build or publish GitHub replaced while pending is caught up by the next.
-unit "build workflow: main builds share one group again" "1" \
-    "$(grep -cF "group: build-\${{ github.ref }}" "$here/.github/workflows/build.yml")"
+# Round 9: a run outside a pull request never waits in a shared group, so
+# GitHub never replaces one (pushes and manual runs alike).
+unit "build workflow: only pull requests share a group" "1" \
+    "$(grep -cF "format('build-{0}', github.run_id)" "$here/.github/workflows/build.yml")"
 # shellcheck disable=SC2016  # a literal string in the workflow
 unit "build workflow: a main push plans what the channel lacks" "1" \
     "$(grep -c 'm=$(bin/changed --unpublished' "$here/.github/workflows/build.yml")"
@@ -612,6 +614,29 @@ printf '#!/bin/sh\ncase "$*" in\n  *-D*) echo "000000004018  000300000007 R_X86_
 # shellcheck disable=SC2016  # expanded by the inner shell
 got=$(env PATH="$rs3:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" $'undefined symbol: ff_x\t(/opt/x/lib/liblazy.so.2)' | xargs)
 unit "ldd -r: a static relocation kept by --emit-relocs is not fatal" "" "$got"
+
+# Review round 9 (CodeRabbit on #1): a publish stopped between any two
+# database uploads is finished by the next one (a file always goes up before
+# its signature, the fixed name after the archive, so one verifying copy
+# remains; the newer verifying copy is taken).
+if command -v bsdtar >/dev/null; then
+    for stop in simurvan-pkgs.db.tar.gz simurvan-pkgs.db.tar.gz.sig simurvan-pkgs.db simurvan-pkgs.db.sig \
+        simurvan-pkgs.files.tar.gz simurvan-pkgs.files.tar.gz.sig simurvan-pkgs.files simurvan-pkgs.files.sig; do
+        rel=$pw/stop-$stop
+        pub "$rel" "$a" >/dev/null
+        GH_FAIL_UPLOAD=$stop pub "$rel" "$b" >/dev/null 2>&1 || true
+        st=0; pub "$rel" "$b" >/dev/null 2>&1 || st=$?
+        same=no; cmp -s "$rel/simurvan-pkgs.db" "$rel/simurvan-pkgs.db.tar.gz" && cmp -s "$rel/simurvan-pkgs.files" "$rel/simurvan-pkgs.files.tar.gz" && same=yes
+        unit "publish: stopped at $stop, the next publish finishes" "0 alpha beta yes" "$st $(names "$rel") $same"
+    done
+fi
+# A versioned undefined symbol (ldd: "sym, version V"; readelf: sym@V).
+rs4=$tmp/readelf4 && mkdir -p "$rs4"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\ncase "$*" in\n  *-D*) echo "000000003fd8  000200000006 R_X86_64_GLOB_DAT 0000000000000000 missing_data@VERSION_1 + 0";;\nesac\nexit 0\n' >"$rs4/readelf" && chmod +x "$rs4/readelf"
+# shellcheck disable=SC2016  # expanded by the inner shell
+got=$(env PATH="$rs4:$PATH" PKGS_ROOT="$here" bash -c 'source "$1/lib/common.sh"; ldd_fatal_undefined /opt/x/bin/prog <<<"$2"' _ "$here" $'undefined symbol: missing_data, version VERSION_1\t(/opt/x/lib/libdata.so.1)' | xargs)
+unit "ldd -r: a versioned data relocation in a lazy library is fatal" "missing_data" "$got"
 
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
