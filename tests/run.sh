@@ -694,10 +694,11 @@ run_case "gitlab-release passes the recipe checks" 0 "ok: 1 recipe" "$glmeta" "$
 run_case "gitlab-release needs a project path" 1 "upstream.project must be" \
     "$glmeta && jq '.upstream.project = \"https://gitlab.com/x\"' $R/meta.json >m && mv m $R/meta.json" "$C"
 
-# Paging: a full first page (100 older releases), then the proposed one on
-# page two; and the same with page two failing, which proposes nothing.
+# Paging: a full first page (100 releases newer than the pin), then a newer one on
+# page two; and the same with page two failing, which must propose nothing
+# (page one alone would otherwise yield 1.2.103).
 glp=$tmp/gitlab-pages && mkdir -p "$glp/ok" "$glp/bad"
-jq -n '[range(100) | {tag_name: "1.0.\(.)", released_at: "2020-01-01T00:00:00.000Z", upcoming_release: false}]' >"$glp/page1.json"
+jq -n '[range(100) | {tag_name: "1.2.\(. + 4)", released_at: "2020-01-01T00:00:00.000Z", upcoming_release: false}]' >"$glp/page1.json"
 echo '[{"tag_name": "1.3.0", "released_at": "2020-01-01T00:00:00.000Z", "upcoming_release": false}]' >"$glp/page2.json"
 for mode in ok bad; do
     {
