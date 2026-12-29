@@ -82,10 +82,14 @@ export SOURCE_DATE_EPOCH
 srcdest=$(mktemp -d /tmp/srcdest.XXXX)
 chown builder: "$srcdest"
 
-# One build from an empty directory; prints the directory holding the packages.
+# One build from an empty directory; prints the directory holding the
+# packages. Every build of a recipe uses the same paths (its .BUILDINFO
+# records them), so two builds can be compared byte for byte.
 build_once() {
-    local tag=$1 work
-    work=$(mktemp -d "/tmp/build-$tag.XXXX")
+    local tag=$1 work=/tmp/build result
+    result=$(mktemp -d "/tmp/result-$tag.XXXX")
+    rm -rf "$work"
+    mkdir -p "$work"
     cp -a "$dir" "$work/$name"
     mkdir "$work/pkgdest"
     chown -R builder: "$work"
@@ -95,7 +99,8 @@ build_once() {
             PKGDEST="$work/pkgdest" SRCDEST="$srcdest" BUILDDIR="$work/build" \
             makepkg --cleanbuild --noconfirm --noprogressbar >&2
     )
-    printf '%s\n' "$work/pkgdest"
+    mv "$work/pkgdest"/* "$result/"
+    printf '%s\n' "$result"
 }
 
 first=$(build_once 1)
