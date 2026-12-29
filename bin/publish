@@ -186,6 +186,26 @@ for p in "$@"; do
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
     new+=("$f")
 done
+# The files database catches up on every package the package database
+# names at a version it lacks (a publish stopped between the two), whether
+# or not this publish carries it: the published file and its signature are
+# fetched and added again.
+if [[ -f $work/$db.tar.gz ]]; then
+    db_files=$(tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc') || die "cannot read $tag's $db"
+    while IFS=$'\t' read -r n v f; do
+        [[ -n $n && -n $f ]] || continue
+        [[ ${have_in_files[$n]-} == "$v" ]] && continue
+        [[ " ${new[*]} ${resume[*]} ${named[*]} " == *" $f "* ]] && continue
+        if ! has_asset "$f" || ! has_asset "$f.sig"; then
+            die "$tag's $db names $f, but the file or its signature is missing; nothing was published (repair the channel by hand)"
+        fi
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f" -p "$f.sig" ||
+            die "cannot download $f from $tag"
+        gpg --batch --verify "$work/$f.sig" "$work/$f" 2>/dev/null || die "$tag's $f.sig does not verify"
+        note "$n $v is missing from $tag's $REPO_NAME.files; adding it again"
+        resume+=("$f")
+    done < <(awk '/^%FILENAME%$/ {getline; f=$0} /^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0 "\t" f}' <<<"$db_files")
+fi
 # Every file of this publish has its line in publish-log.tsv, once: the
 # log goes up last, so a publish that stopped before it is finished by the
 # next one, even when the database already names every file.
