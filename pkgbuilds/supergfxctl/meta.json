@@ -1,0 +1,16 @@
+{
+  "license": "MPL-2.0",
+  "redistributable": true,
+  "license_evidence": "https://gitlab.com/asus-linux/supergfxctl/-/blob/5.2.7/LICENSE",
+  "upstream": {
+    "type": "git-tag",
+    "url": "https://gitlab.com/asus-linux/supergfxctl.git",
+    "version_regex": "^([0-9]+\\.[0-9]+\\.[0-9]+)$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": [],
+  "reproducible": true,
+  "smoke": ["supergfxctl", "--help"]
+}
