@@ -115,7 +115,8 @@ for p in "$@"; do
         # unless the channel has moved past it since (a re-run of an old
         # publish must not take the channel back).
         if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
-            die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+            note "$name $ver is not above $channel's ${have[$name]}; skipped (channels only move forward)"
+            continue
         fi
         cp "$p" "$work/$f"
         if has_asset "$f.sig"; then
@@ -128,8 +129,11 @@ for p in "$@"; do
         resume+=("$f")
         continue
     fi
+    # Older than what the channel has (an out-of-order or re-run build):
+    # skipped, so the rest of the batch still goes out.
     if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
-        die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+        note "$name $ver is not above $channel's ${have[$name]}; skipped (channels only move forward)"
+        continue
     fi
     cp "$p" "$work/$f"
     gpg --batch --yes --detach-sign --no-armor -u "$KEY_FPR" -o "$work/$f.sig" "$work/$f"
@@ -188,10 +192,11 @@ done
 # Packages first (never replaced), then the databases that name them,
 # then the log.
 for f in "${new[@]}"; do
-    # A signature left by an earlier try without its package is replaced;
-    # the package itself is never replaced.
-    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f"
+    # A signature left by an earlier try without its package is replaced
+    # first (a stop between the two then leaves a signature that verifies
+    # for the retry); the package itself is never replaced.
     gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/$f.sig"
+    gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f"
 done
 for f in "${resume[@]}"; do
     has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"

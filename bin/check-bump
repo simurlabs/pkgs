@@ -12,7 +12,9 @@ shopt -s inherit_errexit
 source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 (($# == 1)) || die "usage: bin/check-bump BASE_REF"
-base=$1
+# Everything is compared with the point this branch left BASE_REF, so a
+# change made on BASE_REF since is never taken for this branch's.
+base=$(git -C "$PKGS_ROOT" merge-base "$1" HEAD) || die "cannot compare with $1"
 newer() { # is $1 > $2 ?
     if command -v vercmp >/dev/null; then
         (($(vercmp "$1" "$2") > 0))
@@ -28,7 +30,13 @@ mapfile -t changed < <(cut -d/ -f2 <<<"$diff" | sed '/^$/d' | sort -u)
 # A snapshot move rebuilds every recipe (bin/changed) on other packages, so
 # each one's bytes may change: every recipe that was there must carry a
 # higher version too, or Publish would refuse its file name.
-snapshot_of() { { git -C "$PKGS_ROOT" show "$1:data/build.conf" 2>/dev/null || true; } | sed -n "s/^SNAPSHOT=//p"; }
+# Read the way the build reads it: data/build.conf is bash, sourced.
+snapshot_of() {
+    local conf
+    conf=$(git -C "$PKGS_ROOT" show "$1:data/build.conf" 2>/dev/null) || return 0
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    env -i bash -c 'eval "$(cat)" >/dev/null 2>&1; printf "%s" "${SNAPSHOT-}"' <<<"$conf"
+}
 was_snap=$(snapshot_of "$base") now_snap=$(snapshot_of HEAD)
 if [[ -n $was_snap && $was_snap != "$now_snap" ]]; then
     printf 'snapshot moved %s -> %s: every recipe needs a bump\n' "$was_snap" "$now_snap"

@@ -6,6 +6,12 @@
 #                            when the tooling (bin/, lib/, data/) changed
 #   bin/changed --all        every recipe
 #   bin/changed NAME...      these recipes
+#   bin/changed --unpublished DB BASE_REF
+#                            recipes changed since BASE_REF, and every recipe
+#                            whose version the channel database DB (a
+#                            NAME.db.tar.gz) does not hold: a main build
+#                            GitHub replaced while it waited is caught up.
+#                            No DB (no channel yet): BASE_REF alone.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 # shellcheck source=lib/common.sh
@@ -13,7 +19,33 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 (($#)) || die "usage: bin/changed BASE_REF | --all | NAME..."
 names=()
-if [[ $1 == --all ]]; then
+if [[ $1 == --unpublished ]]; then
+    (($# == 3)) || die "usage: bin/changed --unpublished DB BASE_REF"
+    db=$2 base=$3
+    since() {
+        if git -C "$PKGS_ROOT" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+            "${BASH_SOURCE[0]}" "$base" | jq -r '.[].name'
+        else
+            list_recipes
+        fi
+    }
+    declare -A have=()
+    if [[ -f $db ]]; then
+        while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(
+            tar -xzOf "$db" --wildcards '*/desc' 2>/dev/null |
+                awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}'
+        )
+    fi
+    mapfile -t names < <(
+        since
+        if [[ -f $db ]]; then
+            while read -r n; do
+                [[ ${have[$n]-} == "$(recipe_version "$(recipe_json "$PKGS_ROOT/pkgbuilds/$n")")" ]] || printf '%s\n' "$n"
+            done < <(list_recipes)
+        fi
+    )
+    mapfile -t names < <(printf '%s\n' "${names[@]}" | sed '/^$/d' | sort -u)
+elif [[ $1 == --all ]]; then
     mapfile -t names < <(list_recipes)
 elif (($# == 1)) && git -C "$PKGS_ROOT" rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1; then
     files=$(git -C "$PKGS_ROOT" diff --name-only "$1"...HEAD) || die "cannot compare with $1"
