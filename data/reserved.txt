@@ -13,3 +13,14 @@ filesystem
 glibc
 systemd
 sudo
+# The base system's trust and shell (the install test also refuses any
+# provides= or replaces= on a name the snapshot carries).
+gnupg
+gpgme
+openssl
+ca-certificates
+ca-certificates-mozilla
+bash
+coreutils
+linux
+linux-firmware

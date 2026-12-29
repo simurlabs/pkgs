@@ -110,6 +110,29 @@ is_elf() {
     [[ -f $1 && ! -L $1 ]] && [[ $(head -c4 -- "$1" 2>/dev/null | od -An -c | tr -d ' ') == '177ELF' ]]
 }
 
+# provides= and replaces= entries of a package (its .PKGINFO on stdin) that
+# name a package the snapshot's repositories carry, as FIELD:NAME. A recipe
+# here may add names, never take one the base system already answers to:
+# replaces=(gnupg) would swap every machine's gnupg on the next pacman -Syu.
+snapshot_claims() {
+    local key value name own=""
+    local -a claims=()
+    while IFS= read -r line; do
+        key=${line%% = *} value=${line#* = }
+        case $key in
+            pkgname) own=$value ;;
+            provides | replaces) claims+=("$key:${value%%[<>=]*}") ;;
+        esac
+    done
+    for c in "${claims[@]}"; do
+        name=${c#*:}
+        [[ -n $name && $name != "$own" ]] || continue
+        if pacman -Sp --print-format '%r/%n' "$name" >/dev/null 2>&1; then
+            printf '%s\n' "$c"
+        fi
+    done
+}
+
 # The Arch container image leaves out man pages, docs and locales
 # (NoExtract in pacman.conf). A machine installs them, so the install test
 # must too, or pacman -Qkk reports the package's own files as missing.

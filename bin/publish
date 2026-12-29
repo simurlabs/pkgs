@@ -105,7 +105,12 @@ for p in "$@"; do
             named+=("$f")
             continue
         fi
-        # Uploaded, but the database never named it: finish that publish.
+        # Uploaded, but the database never named it: finish that publish,
+        # unless the channel has moved past it since (a re-run of an old
+        # publish must not take the channel back).
+        if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
+            die "$name $ver is not above $channel's ${have[$name]}; channels only move forward"
+        fi
         cp "$p" "$work/$f"
         if has_asset "$f.sig"; then
             gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f.sig" ||
