@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Tests for the tooling: each case builds a small recipe tree, runs a tool
+# on it, and checks the exit status and the message.
+#
+#   tests/run.sh
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+pass=0 failed=0
+
+# A recipe that passes every check.
+good_recipe() {
+    local root=$1 name=${2:-hello}
+    mkdir -p "$root/pkgbuilds/$name" "$root/keys/pgp"
+    cat >"$root/pkgbuilds/$name/PKGBUILD" <<PKG
+pkgname=$name
+pkgver=1.2.3
+pkgrel=1
+arch=(x86_64)
+license=(MIT)
+source=("$name-\$pkgver.tar.gz::https://example.org/$name/archive/v\$pkgver.tar.gz" local.conf)
+sha256sums=('$(printf 'a%.0s' {1..64})' '$(printf 'b%.0s' {1..64})')
+PKG
+    printf 'x\n' >"$root/pkgbuilds/$name/local.conf"
+    cat >"$root/pkgbuilds/$name/meta.json" <<'JSON'
+{
+  "license": "MIT",
+  "redistributable": true,
+  "license_evidence": "https://example.org/LICENSE",
+  "upstream": {"type": "github-release", "repo": "example/hello", "version_regex": "^v([0-9.]+)$"},
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": []
+}
+JSON
+}
+
+# case NAME EXPECTED_STATUS EXPECTED_TEXT -- then a function body that
+# mutates "$root" and the command to run.
+run_case() {
+    local title=$1 want=$2 text=$3 setup=$4
+    shift 4
+    local root=$tmp/$pass-$failed-$RANDOM
+    mkdir -p "$root"
+    good_recipe "$root"
+    (cd "$root" && eval "$setup")
+    local out status=0
+    out=$(cd "$root" && PKGS_ROOT=$root "$@" 2>&1) || status=$?
+    if [[ $status -eq $want && $out == *"$text"* ]]; then
+        pass=$((pass + 1))
+        printf 'ok   %s\n' "$title"
+    else
+        failed=$((failed + 1))
+        printf 'FAIL %s (status %s, wanted %s and "%s")\n%s\n' "$title" "$status" "$want" "$text" "$out"
+    fi
+}
+
+C=$here/bin/check
+R=pkgbuilds/hello
+
+run_case "good recipe passes" 0 "ok: 1 recipe(s) checked" ":" "$C"
+run_case "licence not in the list" 1 "not redistributable here" \
+    "sed -i 's/\"MIT\"/\"LicenseRef-Proprietary\"/' $R/meta.json; sed -i 's/(MIT)/(LicenseRef-Proprietary)/' $R/PKGBUILD" "$C"
+run_case "redistributable false" 1 "must say \"redistributable\": true" \
+    "sed -i 's/\"redistributable\": true/\"redistributable\": false/' $R/meta.json" "$C"
+run_case "licence evidence missing" 1 "license_evidence" \
+    "sed -i '/license_evidence/d' $R/meta.json" "$C"
+run_case "meta licence not in PKGBUILD" 1 "does not name 'MIT'" \
+    "sed -i 's/(MIT)/(Apache-2.0)/' $R/PKGBUILD" "$C"
+run_case "download without checksum" 1 "download without a checksum" \
+    "sed -i \"s/^sha256sums=('a*'/sha256sums=('SKIP'/\" $R/PKGBUILD" "$C"
+run_case "checksum count" 1 "has 1 entries for 2 sources" \
+    "sed -i \"s/ 'b*')/)/\" $R/PKGBUILD" "$C"
+run_case "md5 refused" 1 "too weak" \
+    "echo \"md5sums=('x' 'y')\" >>$R/PKGBUILD" "$C"
+run_case "plain http refused" 1 "must be https" \
+    "sed -i 's|https://example.org|http://example.org|' $R/PKGBUILD" "$C"
+run_case "moving name refused" 1 "moving name" \
+    "sed -i 's|archive/v\$pkgver.tar.gz|releases/latest/download/x.tar.gz|' $R/PKGBUILD" "$C"
+run_case "git without pin" 1 "must be pinned" \
+    "sed -i 's|\"hello-\$pkgver.tar.gz::https://example.org/hello/archive/v\$pkgver.tar.gz\"|\"git+https://example.org/hello.git\"|' $R/PKGBUILD" "$C"
+run_case "git by commit may skip" 0 "ok:" \
+    "sed -i -e 's|\"hello-\$pkgver.tar.gz::https://example.org/hello/archive/v\$pkgver.tar.gz\"|\"git+https://example.org/hello.git#commit=$(printf 'c%.0s' {1..40})\"|' -e \"s/^sha256sums=('a*'/sha256sums=('SKIP'/\" $R/PKGBUILD" "$C"
+run_case "git by tag needs checksum" 1 "tags can move" \
+    "sed -i -e 's|\"hello-\$pkgver.tar.gz::https://example.org/hello/archive/v\$pkgver.tar.gz\"|\"git+https://example.org/hello.git#tag=v1\"|' -e \"s/^sha256sums=('a*'/sha256sums=('SKIP'/\" $R/PKGBUILD" "$C"
+run_case "missing local file" 1 "local source local.conf is not in the recipe directory" \
+    "rm $R/local.conf" "$C"
+run_case "key not vendored" 1 "is not vendored" \
+    "echo \"validpgpkeys=('$(printf 'A%.0s' {1..40})')\" >>$R/PKGBUILD" "$C"
+run_case "short key id refused" 1 "full 40-character" \
+    "echo \"validpgpkeys=('ABCD1234')\" >>$R/PKGBUILD" "$C"
+run_case "orphan key refused" 1 "not named by any recipe" \
+    "touch keys/pgp/$(printf 'B%.0s' {1..40}).asc" "$C"
+run_case "pkgname must match directory" 1 "must equal its directory name" \
+    "sed -i 's/^pkgname=hello/pkgname=other/' $R/PKGBUILD" "$C"
+run_case "split package refused" 1 "one recipe builds one package" \
+    "sed -i 's/^pkgname=hello/pkgname=(hello hello-extra)/' $R/PKGBUILD" "$C"
+run_case "keyring cannot be provided" 1 "belongs to the OS" \
+    "echo \"provides=('simurvan-keyring=9')\" >>$R/PKGBUILD" "$C"
+run_case "keyring cannot be replaced" 1 "belongs to the OS" \
+    "echo \"replaces=(pacman)\" >>$R/PKGBUILD" "$C"
+run_case "two recipes for one name" 1 "already built or provided" \
+    "$(declare -f good_recipe); good_recipe . other; echo \"provides=(hello)\" >>pkgbuilds/other/PKGBUILD" "$C"
+run_case "aarch64 not wired yet" 1 "aarch64 builds are not wired" \
+    "sed -i 's/^arch=(x86_64)/arch=(x86_64 aarch64)/' $R/PKGBUILD" "$C"
+run_case "version regex must be anchored" 1 "match the whole tag" \
+    "sed -i 's/\"\\^v/\"v/' $R/meta.json" "$C"
+run_case "upstream none needs reason" 1 "needs upstream.reason" \
+    "jq '.upstream = {\"type\": \"none\"}' $R/meta.json >m && mv m $R/meta.json" "$C"
+run_case "bad min_release_age" 1 "min_release_age" \
+    "jq '.upstream.min_release_age = \"soon\"' $R/meta.json >m && mv m $R/meta.json" "$C"
+run_case "bad release ring" 1 "release_ring" \
+    "jq '.release_ring = \"turbo\"' $R/meta.json >m && mv m $R/meta.json" "$C"
+run_case "broken PKGBUILD" 1 "could not be read" \
+    "echo 'if then' >>$R/PKGBUILD" "$C"
+
+# check-bump: a changed recipe needs a higher version.
+B=$here/bin/check-bump
+gitinit="git init -q && git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -qm base && git branch -q base"
+commit="git -c user.name=t -c user.email=t@t commit -qam change"
+run_case "bump: change without bump fails" 1 "bump pkgrel" \
+    "$gitinit; echo '# x' >>$R/PKGBUILD; $commit" "$B" base
+run_case "bump: pkgrel bump passes" 0 "bumped hello 1.2.3-1 -> 1.2.3-2" \
+    "$gitinit; sed -i 's/^pkgrel=1/pkgrel=2/' $R/PKGBUILD; $commit" "$B" base
+run_case "bump: meta.json alone needs no bump" 0 "" \
+    "$gitinit; sed -i 's/\"auto_merge\": false/\"auto_merge\": true/' $R/meta.json; $commit" "$B" base
+
+# check-package on hand-made archives (needs bsdtar).
+if command -v bsdtar >/dev/null; then
+    P=$here/bin/check-package
+    mkpkg='mkdir -p p/usr/bin && printf "#!/bin/sh\n" >p/usr/bin/hello && printf "pkgname = hello\n" >p/.PKGINFO && : >p/.BUILDINFO && : >p/.MTREE'
+    tarit='bsdtar --uid 0 --gid 0 --uname root --gname root -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .BUILDINFO .MTREE usr'
+    run_case "package: root-owned passes" 0 "ok: 1 package" "$mkpkg && $tarit" "$P" hello.pkg.tar.zst
+    run_case "package: setuid refused" 1 "setuid" "$mkpkg && chmod 4755 p/usr/bin/hello && $tarit" "$P" hello.pkg.tar.zst
+    run_case "package: non-root owner refused" 1 "not root:root" \
+        "$mkpkg && bsdtar --uid 1000 --gid 1000 --uname builder --gname builder -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .BUILDINFO .MTREE usr" "$P" hello.pkg.tar.zst
+    run_case "package: world-writable refused" 1 "writable by everyone" "$mkpkg && chmod 0777 p/usr/bin/hello && $tarit" "$P" hello.pkg.tar.zst
+    run_case "package: /usr/local refused" 1 "must not install to" \
+        "$mkpkg && mkdir -p p/usr/local && : >p/usr/local/x && $tarit" "$P" hello.pkg.tar.zst
+    run_case "package: keyring claim refused" 1 "belongs to the OS" \
+        "$mkpkg && printf 'pkgname = hello\nprovides = simurvan-keyring\n' >p/.PKGINFO && $tarit" "$P" hello.pkg.tar.zst
+    run_case "package: no BUILDINFO refused" 1 "has no .BUILDINFO" \
+        "$mkpkg && bsdtar --uid 0 --gid 0 --uname root --gname root -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .MTREE usr" "$P" hello.pkg.tar.zst
+fi
+
+# The workflows build in the image data/build.conf names.
+image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
+for wf in "$here"/.github/workflows/*.yml; do
+    while read -r used; do
+        if [[ $used == "$image" ]]; then
+            pass=$((pass + 1)); printf 'ok   %s uses the pinned image\n' "${wf##*/}"
+        else
+            failed=$((failed + 1)); printf 'FAIL %s uses %s, not data/build.conf IMAGE\n' "${wf##*/}" "$used"
+        fi
+    done < <(grep -oE 'archlinux:[^ "]+' "$wf" || true)
+done
+
+# No foreign OS names in the repository (words only, not file formats).
+if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
+    failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
+else
+    pass=$((pass + 1)); printf 'ok   no foreign OS names\n'
+fi
+
+printf '\n%d passed, %d failed\n' "$pass" "$failed"
+((failed == 0))
