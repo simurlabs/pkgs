@@ -273,6 +273,9 @@ if command -v bsdtar >/dev/null; then
     mkdir -p "$pw/in"
     a=$(pkg alpha 1.0-1) b=$(pkg beta 1.0-1)
 
+    # The publish job's container has no diffutils (no cmp, no diff).
+    unit "publish: compares bytes without diffutils" "0" "$(grep -cwE 'cmp|diff' "$here/bin/publish")"
+
     # The database and its signature went up, the log did not: a retry
     # writes the log, and a second retry does not write it twice.
     rel=$pw/log-repair
