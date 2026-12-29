@@ -339,6 +339,76 @@ for wf in "$here"/.github/workflows/*.yml; do
     done < <(grep -oE 'archlinux:[^ "]+' "$wf" || true)
 done
 
+# Review round 3 (Greptile on #1 and #2).
+if command -v bsdtar >/dev/null; then
+    # A retried older publish never moves the channel back: alpha 1.0 was
+    # uploaded, 2.0 published after it, then the 1.0 run is run again.
+    rel=$pw/no-back
+    a2=$(pkg alpha 2.0-1)
+    pub "$rel" "$a" >/dev/null
+    pub "$rel" "$a2" >/dev/null
+    st=0; pub "$rel" "$a" >/dev/null || st=$?
+    ver=$(tar -xzOf "$rel/simurvan-pkgs.db.tar.gz" --wildcards '*/desc' | sed -n '/^%VERSION%$/{n;p}' | xargs)
+    unit "publish: a retried older publish is refused and the channel keeps the newer version" "1 2.0-1" "$st $ver"
+    # ...while a retry of the version the channel has still passes.
+    st=0; pub "$rel" "$a2" >/dev/null || st=$?
+    unit "publish: a retry of the channel's own version still passes" "0" "$st"
+
+    # Payload paths written with a leading ./ are checked like any other.
+    run_case "package: ./usr/local refused" 1 "must not install to" \
+        "$mkpkg && mkdir -p p/usr/local && : >p/usr/local/x && bsdtar --uid 0 --gid 0 --uname root --gname root -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .BUILDINFO .MTREE ./usr" \
+        "$P" hello.pkg.tar.zst
+fi
+# is_elf knows a real ELF file (every program and library gets ldd -r).
+elf=$(command -v bash)
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; is_elf "$2" && echo elf || echo not' _ "$here" "$elf")
+unit "is_elf: a real ELF program is an ELF file" "elf" "$got"
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; is_elf "$2" && echo elf || echo not' _ "$here" "$here/README.md")
+unit "is_elf: a text file is not" "not" "$got"
+# The install test refuses a provides= or replaces= on a name the snapshot
+# carries (gnupg, bash, ...), not only the reserved list.
+sc=$tmp/claims && mkdir -p "$sc/stub"
+# shellcheck disable=SC2016  # the stub expands its own arguments
+printf '#!/bin/sh\nfor a; do n=$a; done\ncase "$n" in gnupg|bash) echo "core/$n"; exit 0;; esac\nexit 1\n' >"$sc/stub/pacman" && chmod +x "$sc/stub/pacman"
+pkginfo=$'pkgname = hello\nprovides = hello-cli\nreplaces = gnupg\nprovides = bash>=5'
+got=$(PATH="$sc/stub:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; snapshot_claims <<<"$2"' _ "$here" "$pkginfo" | xargs)
+unit "install test: provides/replaces on snapshot names are found" "replaces:gnupg provides:bash" "$got"
+got=$(PATH="$sc/stub:$PATH" PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; snapshot_claims <<<"$2"' _ "$here" $'pkgname = hello\nprovides = hello-cli' | xargs)
+unit "install test: a name of its own is no claim" "" "$got"
+unit "install test: the claims check runs on every package" "1" "$(grep -c 'snapshot_claims' "$here/bin/install-test")"
+# Upstream: the unprivileged bump gets no token at all, and the checkout
+# leaves none in .git/config.
+uw2=$tmp/upstream-wf2 && mkdir -p "$uw2/stub" "$uw2/repo/bin" "$uw2/repo/pkgbuilds/hello"
+for c in useradd chown; do stub_cmd "$c" 0 "$uw2/stub"; done
+# shellcheck disable=SC2016  # the stubs expand their own arguments
+{
+printf '#!/bin/sh\necho "git $*" >>"$STUBLOG"\ncase "$1" in ls-remote) exit 2;; esac\nexit 0\n' >"$uw2/stub/git"
+printf '#!/bin/sh\ncase "$*" in "pr list"*) echo 0;; esac\nexit 0\n' >"$uw2/stub/gh"
+printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$uw2/stub/runuser"
+printf '#!/bin/sh\ncase "$1" in check) echo "hello 1.2.3 1.3.0";; bump) echo "bump-env GH=${GH_TOKEN-} GITHUB=${GITHUB_TOKEN-}" >>"%s";; esac\n' "$uw2/log" >"$uw2/repo/bin/upstream"
+echo '{"auto_merge": false}' >"$uw2/repo/pkgbuilds/hello/meta.json"
+}
+chmod +x "$uw2"/stub/* "$uw2/repo/bin/upstream"
+wf_step "$here/.github/workflows/upstream.yml" "One pull request per package" >"$uw2/step.sh"
+fake=not-a-real-token
+(cd "$uw2/repo" && export GH_TOKEN=$fake GITHUB_TOKEN=$fake STUBLOG=$uw2/log PATH="$uw2/stub:$PATH" && bash -e "$uw2/step.sh" >/dev/null 2>&1) || true
+unit "upstream workflow: the bump sees no token" "bump-env GH= GITHUB=" "$(grep '^bump-env' "$uw2/log")"
+unit "upstream workflow: the push still carries the token, by header" "1" "$(grep -c '^git -c http.https://github.com/.extraheader=AUTHORIZATION: basic .* push' "$uw2/log")"
+uf=$here/.github/workflows/upstream.yml
+unit "upstream workflow: every checkout leaves no token in .git/config" "$(grep -c 'uses: actions/checkout' "$uf")" "$(grep -c 'persist-credentials: false' "$uf")"
+# SBOM: .BUILDINFO format 2 writes installed = NAME-VERSION-REL-ARCH
+# (pacman's own builds do), so the name keeps every dash before the version.
+if command -v bsdtar >/dev/null; then
+    sb=$tmp/sbom && mkdir -p "$sb/p" "$sb/r"
+    printf 'pkgname = hello\npkgver = 1.2.3-1\n' >"$sb/p/.PKGINFO"
+    printf 'format = 2\nbuilddate = 1\ninstalled = python-foo-bar-1.2-1-any\ninstalled = archlinux-keyring-20261204-1-any\n' >"$sb/p/.BUILDINFO"
+    bsdtar -cf "$sb/hello.pkg.tar.zst" --zstd -C "$sb/p" .PKGINFO .BUILDINFO
+    good_recipe "$sb/r"
+    got=$(PKGS_ROOT=$sb/r "$here/bin/sbom" --license MIT "$sb/hello.pkg.tar.zst" "$sb/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '[.packages[] | select(.SPDXID | startswith("SPDXRef-Build-")) | "\(.name) \(.versionInfo)"] | join(", ")')
+    unit "sbom: build tools named from format-2 .BUILDINFO" "python-foo-bar 1.2-1, archlinux-keyring 20261204-1" "$got"
+fi
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
