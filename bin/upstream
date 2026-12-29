@@ -36,8 +36,8 @@ tag_epoch() {
 }
 
 # "VERSION<TAB>PUBLISHED_EPOCH<TAB>TAG" of every matching release.
-# PUBLISHED_EPOCH is empty for a git tag: the caller dates only the tags
-# it would propose (tag_epoch).
+# PUBLISHED_EPOCH is "-" for a git tag (never empty: read would merge two
+# tabs): the caller dates only the tags it would propose (tag_epoch).
 candidates() {
     local meta=$1 type re
     type=$(jq -r '.upstream.type' "$meta")
@@ -47,7 +47,9 @@ candidates() {
             local repo page body auth=()
             repo=$(jq -r '.upstream.repo' "$meta")
             [[ -n ${GITHUB_TOKEN-} ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-            for page in 1 2 3 4 5; do
+            # Every page; a hundred full pages is not a release list.
+            for ((page = 1; ; page++)); do
+                ((page <= 100)) || return 1
                 body=$(curl -fsSL "${auth[@]}" -H 'Accept: application/vnd.github+json' \
                     "https://api.github.com/repos/$repo/releases?per_page=100&page=$page") || return 1
                 jq -r --arg re "$re" '.[] | select((.draft | not) and (.prerelease | not))
@@ -63,7 +65,7 @@ candidates() {
             tags=$(git ls-remote --tags --refs "$url") || return 1
             # shellcheck disable=SC2001  # one tag per line
             sed 's|.*refs/tags/||' <<<"$tags" |
-                jq -Rr --arg re "$re" 'select(test($re)) | (match($re).captures[0].string) as $v | select($v != null) | "\($v)\t\t\(.)"'
+                jq -Rr --arg re "$re" 'select(test($re)) | (match($re).captures[0].string) as $v | select($v != null) | "\($v)\t-\t\(.)"'
             ;;
         *) return 0 ;;
     esac
@@ -95,7 +97,7 @@ case $cmd in
                 [[ -n $v && $v =~ ^[A-Za-z0-9._+]+$ ]] || continue
                 newer "$v" "$current" || continue
                 [[ -z $best ]] || newer "$v" "$best" || continue
-                if [[ -z $published ]]; then
+                if [[ $published == - ]]; then
                     published=$(tag_epoch "$(jq -r '.upstream.url' "$meta")" "$tag") || continue
                 fi
                 ((now - published >= min)) || continue

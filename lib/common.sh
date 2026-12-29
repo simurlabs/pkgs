@@ -71,11 +71,7 @@ source "$PKGS_TOOLS/data/build.conf"
 # must never happen to a real machine, even one running Arch as root.
 in_arch_container() {
     [[ -f /etc/arch-release ]] && ((EUID == 0)) || return 1
-    local m
-    for m in ${PKGS_CONTAINER_MARKERS:-/.dockerenv /run/.containerenv}; do
-        [[ -e $m ]] && return 0
-    done
-    return 1
+    [[ -e /.dockerenv || -e /run/.containerenv ]]
 }
 
 # Point pacman at the snapshot day and move this container to it. Runs in
