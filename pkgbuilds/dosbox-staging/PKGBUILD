@@ -1,0 +1,57 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# DOSBox Staging, a DOS emulator for games and old software: the upstream
+# Linux release archive repackaged into /opt/dosbox-staging.
+#
+# The archive carries the dosbox program (its own few libraries in lib/,
+# found through its $ORIGIN/lib run path), its resources, desktop file,
+# icons and man page. The command is dosbox-staging, so it never takes
+# /usr/bin/dosbox from another DOSBox.
+#
+# Moving the pin: pkgver, _build (the folder name inside the archive) and
+# the checksum together (the upstream watcher moves pkgver and the
+# checksum; bin/build fails until _build is right).
+
+pkgname=dosbox-staging
+pkgver=0.83.1
+pkgrel=1
+_build=8888e
+pkgdesc='DOS emulator for games and old software (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://www.dosbox-staging.org'
+license=(GPL-2.0-or-later)
+depends=(glibc gcc-libs hicolor-icon-theme)
+options=(!strip !debug)
+_archive=dosbox-staging-linux-x86_64-v$pkgver.tar.xz
+source=("$_archive::https://github.com/dosbox-staging/dosbox-staging/releases/download/v$pkgver/$_archive")
+sha256sums=('3c7c925e28a5c88ae9f9f1a315ad07d91176b135fbe5f6f240eeee148ed176b0')
+noextract=("$_archive")
+
+prepare() {
+    rm -rf unpacked
+    mkdir unpacked
+    bsdtar --no-same-owner --no-same-permissions -xf "$_archive" -C unpacked
+}
+
+check() {
+    local d=unpacked/dosbox-staging-linux-x86_64-$pkgver-$_build
+    [[ -x $d/dosbox ]] || {
+        echo "the release has no $d/dosbox" >&2
+        return 1
+    }
+}
+
+package() {
+    local d=unpacked/dosbox-staging-linux-x86_64-$pkgver-$_build
+    install -d "$pkgdir/opt/$pkgname" "$pkgdir/usr/bin"
+    cp -a --no-preserve=ownership "$d/." "$pkgdir/opt/$pkgname/"
+    rm -rf "$pkgdir/opt/$pkgname/"{icons,desktop,man,install-icons.sh}
+    chmod -R u+rwX,go+rX,go-w,ug-s "$pkgdir/opt/$pkgname"
+    ln -s "/opt/$pkgname/dosbox" "$pkgdir/usr/bin/dosbox-staging"
+    sed -E -e 's|^Exec=dosbox|Exec=dosbox-staging|' -e '/^TryExec=/d' \
+        "$d/desktop/org.dosbox_staging.dosbox_staging.desktop" |
+        install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.dosbox_staging.dosbox_staging.desktop"
+    cp -r --no-preserve=ownership,mode "$d/icons" "$pkgdir/usr/share/icons"
+    find "$pkgdir/usr/share/icons" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
+    install -Dm644 "$d/man/dosbox.1" "$pkgdir/usr/share/man/man1/dosbox-staging.1"
+    install -Dm644 "$d/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,20 @@
+{
+  "license": "GPL-3.0-or-later",
+  "redistributable": true,
+  "license_evidence": "https://github.com/Jguer/yay/blob/v13.1.1/LICENSE",
+  "upstream": {
+    "type": "github-release",
+    "repo": "Jguer/yay",
+    "version_regex": "^v([0-9]+\\.[0-9]+\\.[0-9]+)$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "normal",
+  "auto_merge": false,
+  "rebuild_on": [
+    "pacman"
+  ],
+  "smoke": [
+    "yay",
+    "--version"
+  ]
+}
