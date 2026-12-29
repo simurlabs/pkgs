@@ -49,32 +49,72 @@ has_asset() {
 # Two files with the same bytes, by checksum (the publish job has no diffutils).
 same_bytes() { [[ $(sha256sum <"$1") == "$(sha256sum <"$2")" ]]; }
 # What the channel already has must be read, or the new database would
-# drop it. Each database is published under two names, NAME.tar.gz and
-# the fixed NAME pacman reads: either one is read, each one there must
-# download and verify, and two that differ stop the publish. Only a
-# channel with no database under either name (and so no files database
-# and no log) starts empty; any other state stops the publish.
-read_db() {
-    local base=$1 n
-    local -a found=()
-    for n in "$base.tar.gz" "$base"; do
-        has_asset "$n" || continue
-        has_asset "$n.sig" || die "$tag has $n but no $n.sig; nothing was published"
-        gh release download "$tag" -R "$GITHUB_REPO" -D "$work/got" -p "$n" -p "$n.sig" ||
-            die "cannot download $n from $tag; nothing was published"
-        gpg --batch --verify "$work/got/$n.sig" "$work/got/$n" 2>/dev/null ||
-            die "$tag's $n does not verify; nothing was published"
-        found+=("$n")
-    done
-    ((${#found[@]})) || return 1
-    if ((${#found[@]} == 2)) && ! same_bytes "$work/got/$base.tar.gz" "$work/got/$base"; then
-        die "$tag's $base.tar.gz and $base do not match; nothing was published (repair the channel by hand)"
-    fi
-    # Called in a condition, where set -e does not reach: every step checks.
-    cp "$work/got/${found[0]}" "$work/$base.tar.gz" || die "cannot copy $tag's $base"
-    cp "$work/got/${found[0]}.sig" "$work/$base.tar.gz.sig" || die "cannot copy $tag's $base signature"
+# drop it. Each database is published under two names, NAME.tar.gz and the
+# fixed NAME pacman reads, each with a signature. Uploads go archive, its
+# signature, fixed name, its signature, so a publish stopped anywhere leaves
+# at least one copy whose signature verifies. Every copy with a verifying
+# signature (either one: both are ours) is a candidate; when two differ, the
+# newer one is taken (channels only move forward, so it holds every name at
+# an equal or higher version), and this publish uploads all four again.
+db_versions() { # DB.tar.gz -> NAME<TAB>VERSION lines
+    local desc
+    desc=$(tar -xzOf "$1" --wildcards '*/desc' 2>/dev/null) || return 1
+    awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}' <<<"$desc"
 }
-have_db=0 have_files=0
+# A holds every name of B at an equal or higher version.
+# A database that cannot be read covers nothing and is covered by nothing.
+db_covers() {
+    local n v a b
+    a=$(db_versions "$1") && b=$(db_versions "$2") || return 1
+    declare -A av=()
+    while IFS=$'\t' read -r n v; do [[ -n $n ]] && av[$n]=$v; done <<<"$a"
+    while IFS=$'\t' read -r n v; do
+        [[ -n $n ]] || continue
+        [[ -n ${av[$n]-} ]] && (($(vercmp "${av[$n]}" "$v") >= 0)) || return 1
+    done <<<"$b"
+}
+read_db() {
+    local base=$1 n s pick='' pick_sig=''
+    local -a there=() cands=() sigs=()
+    for n in "$base.tar.gz" "$base.tar.gz.sig" "$base" "$base.sig"; do
+        has_asset "$n" && there+=("$n")
+    done
+    ((${#there[@]})) || return 1
+    local -a pats=()
+    for n in "${there[@]}"; do pats+=(-p "$n"); done
+    gh release download "$tag" -R "$GITHUB_REPO" -D "$work/got" "${pats[@]}" ||
+        die "cannot download $base from $tag; nothing was published"
+    for n in "$base.tar.gz" "$base"; do
+        [[ -f $work/got/$n ]] || continue
+        for s in "$base.tar.gz.sig" "$base.sig"; do
+            [[ -f $work/got/$s ]] || continue
+            if gpg --batch --verify "$work/got/$s" "$work/got/$n" 2>/dev/null; then
+                cands+=("$n") sigs+=("$s")
+                break
+            fi
+        done
+    done
+    ((${#cands[@]})) || die "$tag has $base but no copy of it verifies; nothing was published"
+    pick=${cands[0]} pick_sig=${sigs[0]}
+    if ((${#cands[@]} == 2)) && ! same_bytes "$work/got/${cands[0]}" "$work/got/${cands[1]}"; then
+        if db_covers "$work/got/${cands[1]}" "$work/got/${cands[0]}"; then
+            pick=${cands[1]} pick_sig=${sigs[1]}
+        elif ! db_covers "$work/got/${cands[0]}" "$work/got/${cands[1]}"; then
+            die "$tag's $base.tar.gz and $base do not match and neither is newer; nothing was published (repair the channel by hand)"
+        fi
+        note "$tag's two copies of $base differed (an earlier publish stopped); taking $pick"
+    fi
+    # Any name missing, differing or not verifying with its own signature:
+    # this publish uploads all of them again.
+    for n in "$base.tar.gz" "$base"; do
+        [[ -f $work/got/$n && -f $work/got/$n.sig ]] && same_bytes "$work/got/$n" "$work/got/$pick" &&
+            gpg --batch --verify "$work/got/$n.sig" "$work/got/$n" 2>/dev/null || heal=1
+    done
+    # Called in a condition, where set -e does not reach: every step checks.
+    cp "$work/got/$pick" "$work/$base.tar.gz" || die "cannot copy $tag's $base"
+    cp "$work/got/$pick_sig" "$work/$base.tar.gz.sig" || die "cannot copy $tag's $base signature"
+}
+have_db=0 have_files=0 heal=0
 read_db "$db" && have_db=1
 read_db "$REPO_NAME.files" && have_files=1
 ((have_db == have_files)) ||
@@ -91,8 +131,12 @@ published() {
     tar -xzOf "$work/$db.tar.gz" --wildcards '*/desc' 2>/dev/null |
         awk '/^%NAME%$/ {getline; n=$0} /^%VERSION%$/ {getline; print n "\t" $0}'
 }
-declare -A have=()
+declare -A have=() have_in_files=()
 while IFS=$'\t' read -r n v; do [[ -n $n ]] && have[$n]=$v; done < <(published)
+if [[ -f $work/$REPO_NAME.files.tar.gz ]]; then
+    files_list=$(db_versions "$work/$REPO_NAME.files.tar.gz") || die "cannot read $tag's $REPO_NAME.files"
+    while IFS=$'\t' read -r n v; do [[ -n $n ]] && have_in_files[$n]=$v; done <<<"$files_list"
+fi
 
 new=()     # files to upload and add to the database
 resume=()  # files already uploaded by a publish that stopped before the database
@@ -106,7 +150,10 @@ for p in "$@"; do
             die "cannot download the published $f to compare it"
         same_bytes "$p" "$work/old/$f" ||
             die "$f is already published with other bytes; a published file never changes (bump pkgrel)"
-        if [[ ${have[$name]-} == "$ver" ]]; then
+        # Named by both databases: nothing to add. Named by the package
+        # database only (a publish stopped before the files database went
+        # up): added again below, so the files database catches up.
+        if [[ ${have[$name]-} == "$ver" && ${have_in_files[$name]-} == "$ver" ]]; then
             cp "$p" "$work/$f"
             named+=("$f")
             continue
@@ -114,7 +161,7 @@ for p in "$@"; do
         # Uploaded, but the database never named it: finish that publish,
         # unless the channel has moved past it since (a re-run of an old
         # publish must not take the channel back).
-        if [[ -n ${have[$name]-} ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
+        if [[ -n ${have[$name]-} && ${have[$name]} != "$ver" ]] && (($(vercmp "$ver" "${have[$name]}") <= 0)); then
             note "$name $ver is not above $channel's ${have[$name]}; skipped (channels only move forward)"
             continue
         fi
@@ -170,14 +217,18 @@ done < <(
         awk '/^%FILENAME%$/ {getline; f=$0} /^%SHA256SUM%$/ {getline; print f "\t" $0}'
 )
 for f in "${named[@]}"; do note "$f is already published with these bytes; skipped"; done
-if ((${#new[@]} + ${#resume[@]} == 0)); then
+# Nothing new, but the copies of a database differed: the uploads below
+# run again with what the channel holds, so every name agrees.
+if ((${#new[@]} + ${#resume[@]} == 0 && heal == 0)); then
     ((relog)) || { note "nothing new for $channel"; exit 0; }
     gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/publish-log.tsv"
     note "publish-log.tsv of $channel now names ${named[*]}"
     exit 0
 fi
 
-(cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
+if ((${#new[@]} + ${#resume[@]})); then
+    (cd "$work" && repo-add --verify --sign --key "$KEY_FPR" "$db.tar.gz" "${new[@]}" "${resume[@]}")
+fi
 # The fixed names pacman reads (no symlinks in a release): repo-add made
 # them links to the archives, so each link goes before its copy.
 for alias in "$db" "$db.sig" "$REPO_NAME.files" "$REPO_NAME.files.sig"; do
@@ -201,9 +252,11 @@ done
 for f in "${resume[@]}"; do
     has_asset "$f.sig" || gh release upload "$tag" -R "$GITHUB_REPO" "$work/$f.sig"
 done
-gh release upload "$tag" -R "$GITHUB_REPO" --clobber \
-    "$work/$db" "$work/$db.sig" "$work/$db.tar.gz" "$work/$db.tar.gz.sig" \
-    "$work/$REPO_NAME.files" "$work/$REPO_NAME.files.sig" \
-    "$work/$REPO_NAME.files.tar.gz" "$work/$REPO_NAME.files.tar.gz.sig" \
-    "$work/publish-log.tsv"
+# One at a time, in this order (read_db relies on it): each archive, its
+# signature, then the fixed name and its signature; the log last.
+for f in "$db.tar.gz" "$db.tar.gz.sig" "$db" "$db.sig" \
+    "$REPO_NAME.files.tar.gz" "$REPO_NAME.files.tar.gz.sig" "$REPO_NAME.files" "$REPO_NAME.files.sig" \
+    publish-log.tsv; do
+    gh release upload "$tag" -R "$GITHUB_REPO" --clobber "$work/$f"
+done
 note "published to $channel: ${new[*]} ${resume[*]}"

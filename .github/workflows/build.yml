@@ -18,13 +18,14 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request replaces its older build. Main's builds
-# run one at a time, in order; GitHub may still replace one waiting behind
-# another, so a main build plans every recipe the testing channel does not
-# hold yet (bin/changed --unpublished), and nothing a replaced build (or a
-# replaced Publish) would have carried is left behind.
+# A newer push to a pull request replaces its older build. Every other run
+# (main pushes, manual runs) gets a group of its own, so GitHub never
+# replaces one waiting behind another. Main builds may then finish out of
+# order: Publish skips a package not above the channel, and with publishing
+# on, a main build also plans every recipe testing lacks (bin/changed
+# --unpublished), so a replaced Publish is caught up by the next build.
 concurrency:
-  group: build-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('build-{0}', github.ref) || format('build-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

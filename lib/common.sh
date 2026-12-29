@@ -157,6 +157,7 @@ ldd_own_undefined() {
         obj=${sym##*$'\t'(}
         obj=${obj%)}
         sym=${sym%%$'\t'*}
+        sym=${sym%%, version *} # ldd: "sym, version V"
         [[ $obj == "$file" ]] && printf '%s\n' "$sym"
     done
     return 0
@@ -176,6 +177,7 @@ ldd_fatal_undefined() {
         obj=${sym##*$'\t'(}
         obj=${obj%)}
         sym=${sym%%$'\t'*}
+        sym=${sym%%, version *} # ldd: "sym, version V"
         if [[ $obj == "$file" ]]; then
             printf '%s\n' "$sym"
             continue
@@ -196,7 +198,9 @@ ldd_fatal_undefined() {
         # Dynamic relocations only (-D): static ones kept by --emit-relocs
         # are never applied at load.
         rels=$(readelf -rW -D "$obj" 2>/dev/null || true)
-        awk -v s="$sym" '$5 == s && $3 !~ /JUMP_SLOT/ { x = 1 } END { exit !x }' <<<"$rels" && printf '%s\n' "$sym"
+        # readelf names a versioned symbol sym@V (or sym@@V): compare names.
+        awk -v s="$sym" '{ n = $5; sub(/@.*/, "", n) } n == s && $3 !~ /JUMP_SLOT/ { x = 1 } END { exit !x }' <<<"$rels" &&
+            printf '%s\n' "$sym"
     done
     return 0
 }

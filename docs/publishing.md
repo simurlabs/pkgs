@@ -51,6 +51,12 @@ a separate step.
 - Every published file has one line in the channel's `publish-log.tsv`:
   time, channel, file, sha256, commit. A retry adds a line a stopped
   publish could not upload.
-- A channel's database is read from either of its two names; a channel
-  whose names disagree, or that has only part of its databases and log,
-  stops the publish (repair it by hand) rather than starting empty.
+- A channel's databases go up one name at a time: the archive, its
+  signature, the fixed name pacman reads, its signature; the log last. A
+  publish stopped anywhere leaves a copy whose signature verifies, so the
+  next publish reads the newer verifying copy, adds again what the files
+  database lacks, and uploads every name again. Only a channel with no
+  verifying copy, two copies where neither is newer, or part of its
+  databases and log missing stops the publish (repair it by hand) rather
+  than starting empty.
+- An older package than the channel holds is skipped, not the batch.
