@@ -40,16 +40,40 @@ listing=$(gh release view "$tag" -R "$GITHUB_REPO" --json assets -q '.assets[].n
 mapfile -t assets <<<"$listing"
 has_asset() { printf '%s\n' "${assets[@]}" | grep -qxF "$1"; }
 # What the channel already has must be read, or the new database would
-# drop it: a channel database that exists but cannot be downloaded stops
-# the publish. Only a channel with no database yet starts empty.
-for f in "$db.tar.gz" "$db.tar.gz.sig" "$REPO_NAME.files.tar.gz" "$REPO_NAME.files.tar.gz.sig" publish-log.tsv; do
-    if has_asset "$f"; then
-        gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p "$f" ||
-            die "cannot download $f from $tag; nothing was published"
+# drop it. Each database is published under two names, NAME.tar.gz and
+# the fixed NAME pacman reads: either one is read, each one there must
+# download and verify, and two that differ stop the publish. Only a
+# channel with no database under either name (and so no files database
+# and no log) starts empty; any other state stops the publish.
+read_db() {
+    local base=$1 n
+    local -a found=()
+    for n in "$base.tar.gz" "$base"; do
+        has_asset "$n" || continue
+        has_asset "$n.sig" || die "$tag has $n but no $n.sig; nothing was published"
+        gh release download "$tag" -R "$GITHUB_REPO" -D "$work/got" -p "$n" -p "$n.sig" ||
+            die "cannot download $n from $tag; nothing was published"
+        gpg --batch --verify "$work/got/$n.sig" "$work/got/$n" 2>/dev/null ||
+            die "$tag's $n does not verify; nothing was published"
+        found+=("$n")
+    done
+    ((${#found[@]})) || return 1
+    if ((${#found[@]} == 2)) && ! cmp -s "$work/got/$base.tar.gz" "$work/got/$base"; then
+        die "$tag's $base.tar.gz and $base do not match; nothing was published (repair the channel by hand)"
     fi
-done
-if has_asset "$db.tar.gz" && ! gpg --batch --verify "$work/$db.tar.gz.sig" "$work/$db.tar.gz" 2>/dev/null; then
-    die "$tag's $db.tar.gz does not verify; nothing was published"
+    # Called in a condition, where set -e does not reach: every step checks.
+    cp "$work/got/${found[0]}" "$work/$base.tar.gz" || die "cannot copy $tag's $base"
+    cp "$work/got/${found[0]}.sig" "$work/$base.tar.gz.sig" || die "cannot copy $tag's $base signature"
+}
+have_db=0 have_files=0
+read_db "$db" && have_db=1
+read_db "$REPO_NAME.files" && have_files=1
+((have_db == have_files)) ||
+    die "$tag has only one of $db and $REPO_NAME.files; nothing was published (repair the channel by hand)"
+if has_asset publish-log.tsv; then
+    ((have_db)) || die "$tag has a publish-log.tsv but no $db; nothing was published (repair the channel by hand)"
+    gh release download "$tag" -R "$GITHUB_REPO" -D "$work" -p publish-log.tsv ||
+        die "cannot download publish-log.tsv from $tag; nothing was published"
 fi
 
 # Published versions, from the database (name<TAB>version).
