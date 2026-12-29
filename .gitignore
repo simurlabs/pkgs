@@ -1,0 +1,7 @@
+# Build output and makepkg work directories
+/out/
+/work/
+src/
+pkg/
+*.pkg.tar.*
+*.log

@@ -1,16 +1,10 @@
-# callssh-pkgs
+# Simurvan packages
 
-The signed pacman repository of callssh OS. Packages only: CI in the
-callssh OS repository builds, signs and publishes them here as GitHub
-release assets, one release per channel (`testing`, then `stable` after a
-week in testing). Do not upload by hand.
+Package recipes for Simurvan, built and tested by CI into a signed pacman
+repository.
 
-```ini
-[callssh]
-SigLevel = Required DatabaseRequired
-Server = https://github.com/itscallssh/callssh-pkgs/releases/download/testing
-```
+Each package lives in its own directory under `pkgbuilds/`. Every source is
+pinned, every licence is checked, and every package is installed and checked
+in a clean container before it can be published.
 
-Signing key: `FEC6E0257688FDFC46736FAA83138652895DEFF6`
-(callssh OS packages, ed25519, expires 2028-11-27), shipped in the
-`callssh-keyring` package.
+Tooling, recipes and documentation arrive through pull requests.
