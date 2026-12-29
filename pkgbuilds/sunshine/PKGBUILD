@@ -1,0 +1,128 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Sunshine, the self-hosted game stream host for Moonlight. GPL-3.0-only.
+# Built from source at the release's commit, following upstream's own Arch
+# recipe, with every download fixed before the build:
+#
+#   * the git tree and its submodules are pinned by commit (the submodule
+#     commits are the ones the release records);
+#   * the prebuilt FFmpeg that upstream's CMake would fetch unverified at
+#     configure time ("latest" when no tag matches) is a source here, from
+#     the build-deps release tag the submodule points at, with its SHA-256;
+#   * Boost is upstream's own pinned archive, as a source with its SHA-256,
+#     built in (the snapshot's Boost version never changes the result);
+#   * the web interface's npm packages come from package-lock.json
+#     (npm ci --ignore-scripts, integrity-checked) in prepare(); configure
+#     and build then run with downloads switched off (npm offline).
+#
+# The distribution's compiler flags are kept whole, -Werror=format-security
+# included (upstream's own recipe removes it).
+#
+# Not granted at install: CAP_SYS_ADMIN (upstream sets it for KMS capture).
+# Capture through the compositor works without it; the install message says
+# how to opt in.
+
+pkgname=sunshine
+pkgver=2026.914.233613
+pkgrel=2
+pkgdesc='Self-hosted game stream host for Moonlight (Simurvan build)'
+arch=(x86_64)
+url='https://app.lizardbyte.dev/Sunshine'
+license=(GPL-3.0-only)
+install=sunshine.install
+depends=(avahi curl gcc-libs gtk3 hicolor-icon-theme libayatana-appindicator libcap
+         libdrm libevdev libmfx libpipewire libpulse libva libx11 libxcb libxfixes
+         libxrandr libxtst miniupnpc numactl openssl opus qt6-base qt6-svg udev
+         vulkan-icd-loader which)
+makedepends=(appstream appstream-glib cmake desktop-file-utils gcc git make
+             nlohmann-json nodejs npm python-jinja shaderc)
+optdepends=('libva-mesa-driver: AMD GPU encoding')
+options=(!lto !debug)
+_commit=63d35f702ee9e362e43263742981836ec0710384
+_build_deps=v2026.910.121303
+_boost=1.89.0
+source=("sunshine::git+https://github.com/LizardByte/Sunshine.git#commit=$_commit"
+        "ffmpeg-$_build_deps.tar.gz::https://github.com/LizardByte/build-deps/releases/download/$_build_deps/Linux-x86_64-ffmpeg.tar.gz"
+        "https://github.com/boostorg/boost/releases/download/boost-$_boost/boost-$_boost-cmake.tar.xz")
+noextract=("ffmpeg-$_build_deps.tar.gz")
+sha256sums=('SKIP'
+            '496d2bbb674d01e6033e31b9dfc15cbc9dc1494e882a4505f6ab1e03f75b385c'
+            '67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74')
+
+prepare() {
+    cd sunshine || return
+    git submodule update --init --recursive
+    # The FFmpeg archive must be the one for the build-deps commit this
+    # release records.
+    local tag
+    tag=$(git -C third-party/build-deps tag --points-at HEAD) || return 1
+    [[ $tag == *"$_build_deps"* ]] || {
+        echo "third-party/build-deps is not at $_build_deps (got: ${tag:-no tag}); update _build_deps" >&2
+        return 1
+    }
+    rm -rf "$srcdir/ffmpeg"
+    bsdtar --no-same-owner -xf "$srcdir/ffmpeg-$_build_deps.tar.gz" -C "$srcdir"
+    [[ -f $srcdir/ffmpeg/lib/libavcodec.a ]] || {
+        echo "the FFmpeg archive has no lib/libavcodec.a" >&2
+        return 1
+    }
+    npm ci --ignore-scripts --cache "$srcdir/npm-cache" --no-audit --no-fund
+    # Boost 1.89's locale library groups its files for IDEs with
+    # source_group() calls that current CMake rejects; they change nothing
+    # in the build, so they are dropped (exactly three, or stop).
+    local locale=$srcdir/boost-$_boost/libs/locale/CMakeLists.txt
+    [[ $(grep -c '^source_group(' "$locale") == 3 ]] || {
+        echo "boost locale's CMakeLists.txt changed; review the source_group workaround" >&2
+        return 1
+    }
+    sed -i '/^source_group(/d' "$locale"
+}
+
+build() {
+    export BRANCH=master BUILD_VERSION=$pkgver COMMIT=$_commit
+    # The web interface builds from the cache prepare() filled, offline and
+    # without package scripts. Offline is set through npm's environment, not
+    # upstream's NPM_OFFLINE: that joins both flags into one argument, which
+    # npm rejects.
+    export npm_config_cache="$srcdir/npm-cache" npm_config_offline=true npm_config_ignore_scripts=true
+    # Upstream builds with -Werror (kept). The snapshot's OpenSSL is newer
+    # than the one this release was written against and marks some calls
+    # deprecated; those stay warnings, every other warning still fails.
+    export CFLAGS="$CFLAGS -Wno-error=deprecated-declarations" CXXFLAGS="$CXXFLAGS -Wno-error=deprecated-declarations"
+    cmake -S sunshine -B build -Wno-dev \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/usr \
+        -D BUILD_DOCS=OFF \
+        -D BUILD_TESTS=OFF \
+        -D BUILD_WERROR=ON \
+        -D SUNSHINE_EXECUTABLE_PATH=/usr/bin/sunshine \
+        -D SUNSHINE_ASSETS_DIR=share/sunshine \
+        -D SUNSHINE_PUBLISHER_NAME=LizardByte \
+        -D SUNSHINE_PUBLISHER_WEBSITE=https://app.lizardbyte.dev \
+        -D SUNSHINE_PUBLISHER_ISSUE_URL=https://app.lizardbyte.dev/support \
+        -D SUNSHINE_ENABLE_CUDA=OFF \
+        -D CUDA_FAIL_ON_MISSING=OFF \
+        -D FFMPEG_PREPARED_BINARIES="$srcdir/ffmpeg" \
+        -D CMAKE_DISABLE_FIND_PACKAGE_Boost=ON \
+        -D FETCHCONTENT_SOURCE_DIR_BOOST="$srcdir/boost-$_boost" \
+        -D FETCHCONTENT_FULLY_DISCONNECTED=ON
+    appstreamcli validate --no-net build/dev.lizardbyte.app.Sunshine.metainfo.xml
+    appstream-util validate --nonet build/dev.lizardbyte.app.Sunshine.metainfo.xml
+    desktop-file-validate build/dev.lizardbyte.app.Sunshine.desktop
+    desktop-file-validate build/dev.lizardbyte.app.Sunshine.terminal.desktop
+    cmake --build build
+}
+
+check() {
+    # Running sunshine before it is installed only tries to copy its default
+    # config from /usr/share and prints no version; the version baked into
+    # the binary at configure time is checked instead (the install test then
+    # runs the installed sunshine --version).
+    grep -aFq "$pkgver" build/sunshine || {
+        echo "the built sunshine does not carry version $pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}
