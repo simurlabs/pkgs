@@ -1,0 +1,82 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Zen, the Firefox-based browser: the upstream Linux release repackaged.
+# MPL-2.0, which allows this. Zen publishes no signature for its release,
+# so the tarball is pinned by the SHA-256 GitHub records for the asset
+# (the same value as our sha256sums).
+#
+# Into /opt/zen-browser with /usr/bin/zen-browser beside it. Updates come
+# from this repository, never from the browser: its updater is left out and
+# a policy turns app updates off. It reads the system's certificates
+# (p11-kit), spelling dictionaries and hyphenation patterns instead of
+# carrying its own.
+#
+# Moving the pin: pkgver and the checksum together (the upstream watcher
+# does both).
+
+pkgname=zen-browser
+pkgver=1.28b
+pkgrel=1
+pkgdesc='Calm, Firefox-based web browser (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://zen-browser.app'
+license=(MPL-2.0)
+depends=(dbus-glib gtk3 libxt mime-types p11-kit)
+optdepends=('ffmpeg: H.264 and AAC playback'
+            'libnotify: desktop notifications'
+            'pipewire-pulse: sound'
+            'hunspell-en_us: English spell checking'
+            'networkmanager: location from nearby networks'
+            'speech-dispatcher: text to speech')
+conflicts=(zen-browser-bin)
+options=(!strip !debug)
+source=("zen-$pkgver-x86_64.tar.xz::https://github.com/zen-browser/desktop/releases/download/$pkgver/zen.linux-x86_64.tar.xz"
+        zen-browser.sh
+        zen-browser.desktop
+        policies.json)
+noextract=("zen-$pkgver-x86_64.tar.xz")
+sha256sums=('40c8bf8ca5027dec36fdaaacf455b773d1957685e8b5c620f2f5c3e15c596da4'
+            '2d1a425b7f3fa3b365afc163255f65ae0c4bcc31611305d0a4826bb79fb23e46'
+            '7edeb8df9ed70eaceef990818c36b25c0424a8109a1d7babb43b8d1766f78782'
+            'e977c3d690224dd727d8761d2c0a66ba41bfd02ae0fd7850c4545d06b5a8e63c')
+
+prepare() {
+    rm -rf zen
+    bsdtar --no-same-owner --no-same-permissions -xf "zen-$pkgver-x86_64.tar.xz"
+}
+
+check() {
+    local f
+    for f in zen zen-bin libxul.so omni.ja browser/omni.ja application.ini browser/chrome/icons/default/default128.png; do
+        [[ -e zen/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+    # The release is the version this recipe names.
+    grep -qx "Version=$pkgver" zen/application.ini || {
+        echo "zen/application.ini does not say Version=$pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    local dest=$pkgdir/opt/zen-browser
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -r zen/. "$dest/"
+    # Updates come from the package, never from the browser.
+    rm -f "$dest/updater" "$dest/updater.ini" "$dest/update-settings.ini" "$dest/icons/updater.png"
+    install -Dm644 policies.json "$dest/distribution/policies.json"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$dest"
+    # The system's certificates, dictionaries and hyphenation patterns.
+    ln -sf /usr/lib/libnssckbi.so "$dest/libnssckbi.so"
+    ln -Ts /usr/share/hunspell "$dest/dictionaries"
+    ln -Ts /usr/share/hyphen "$dest/hyphenation"
+    install -Dm755 zen-browser.sh "$pkgdir/usr/bin/zen-browser"
+    install -Dm644 zen-browser.desktop "$pkgdir/usr/share/applications/zen-browser.desktop"
+    local size
+    for size in 16 32 48 64 128; do
+        install -Dm644 "zen/browser/chrome/icons/default/default$size.png" \
+            "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/zen-browser.png"
+    done
+}

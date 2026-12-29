@@ -1,0 +1,16 @@
+{
+  "license": "MPL-2.0",
+  "redistributable": true,
+  "license_evidence": "https://github.com/zen-browser/desktop/blob/1.28b/LICENSE",
+  "upstream": {
+    "type": "github-release",
+    "repo": "zen-browser/desktop",
+    "version_regex": "^([0-9]+\\.[0-9]+(\\.[0-9]+)?[a-z]?)$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "fast",
+  "auto_merge": false,
+  "rebuild_on": [],
+  "reproducible": true,
+  "smoke": ["zen-browser", "--version"]
+}
