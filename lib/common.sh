@@ -105,3 +105,27 @@ pacman_install() {
 is_elf() {
     [[ -f $1 && ! -L $1 ]] && [[ $(head -c4 -- "$1" 2>/dev/null | od -An -c | tr -d ' ') == '177ELF' ]]
 }
+
+# The Arch container image leaves out man pages, docs and locales
+# (NoExtract in pacman.conf). A machine installs them, so the install test
+# must too, or pacman -Qkk reports the package's own files as missing.
+pacman_extract_everything() {
+    local conf=${1:-/etc/pacman.conf}
+    sed -i -E '/^[[:space:]]*NoExtract[[:space:]]*=/d' "$conf"
+}
+
+# From `ldd -r FILE` output on stdin, the undefined symbols FILE itself
+# needs (ldd also lists those of every library it loads, each with its own
+# path in parentheses).
+ldd_own_undefined() {
+    local file=$1 line sym obj
+    while IFS= read -r line; do
+        [[ $line == "undefined symbol: "* ]] || continue
+        sym=${line#undefined symbol: }
+        obj=${sym##*$'\t'(}
+        obj=${obj%)}
+        sym=${sym%%$'\t'*}
+        [[ $obj == "$file" ]] && printf '%s\n' "$sym"
+    done
+    return 0
+}
