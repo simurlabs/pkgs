@@ -301,6 +301,26 @@ if command -v bsdtar >/dev/null; then
         "$st $([[ $out == *"do not match"* ]] && echo refused) $(diff -r "$rel" "$pw/disagree-before" >/dev/null && echo unchanged)"
 fi
 
+# Promote: the set fetched before the install test is what is published.
+if command -v bsdtar >/dev/null; then
+    V=$here/bin/promote-verify
+    fetched='mkdir -p promote/p && printf "pkgname = hello\npkgver = 1.0-1\n" >promote/p/.PKGINFO && bsdtar -cf promote/hello-1.0-1-x86_64.pkg.tar.zst --zstd -C promote/p .PKGINFO && rm -r promote/p && echo sig >promote/hello-1.0-1-x86_64.pkg.tar.zst.sig && (cd promote && sha256sum hello-1.0-1-x86_64.pkg.tar.zst hello-1.0-1-x86_64.pkg.tar.zst.sig >hello.sha256)'
+    run_case "promote: the fetched set passes" 0 "promote/hello-1.0-1-x86_64.pkg.tar.zst" "$fetched" "$V" promote hello
+    run_case "promote: a package added after the fetch is refused" 1 "was not fetched" \
+        "$fetched && cp promote/hello-1.0-1-x86_64.pkg.tar.zst promote/evil-1.0-1-x86_64.pkg.tar.zst" "$V" promote hello
+    run_case "promote: changed bytes are refused" 1 "checksum" \
+        "$fetched && echo x >>promote/hello-1.0-1-x86_64.pkg.tar.zst" "$V" promote hello
+    run_case "promote: a name with no manifest is refused" 1 "no manifest" "$fetched" "$V" promote hello other
+    run_case "promote: a manifest of another package is refused" 1 "is not hello" \
+        "$fetched && mkdir -p q && printf 'pkgname = other\npkgver = 1.0-1\n' >q/.PKGINFO && bsdtar -cf promote/hello-1.0-1-x86_64.pkg.tar.zst --zstd -C q .PKGINFO && (cd promote && sha256sum hello-1.0-1-x86_64.pkg.tar.zst hello-1.0-1-x86_64.pkg.tar.zst.sig >hello.sha256)" \
+        "$V" promote hello
+fi
+pf=$here/.github/workflows/promote.yml
+up=$(grep -n 'actions/upload-artifact' "$pf" | cut -d: -f1 | head -n1)
+it=$(grep -n 'bin/install-test' "$pf" | cut -d: -f1 | head -n1)
+unit "promote workflow: the fetched files are uploaded before the install test runs" "yes" "$( ((up < it)) && echo yes)"
+unit "promote workflow: the publish job publishes only the verified set" "1" "$(grep -c 'bin/promote-verify promote' "$pf")"
+
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
 for wf in "$here"/.github/workflows/*.yml; do
