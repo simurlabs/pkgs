@@ -11,7 +11,7 @@
 pkgname=faugus-launcher
 pkgver=2.7.4
 pkgrel=1
-pkgdesc='Lightweight launcher for Windows games through UMU and Proton (Simurvan build)'
+pkgdesc='Lightweight launcher for games through UMU and Proton (Simurvan build)'
 arch=(any)
 url='https://github.com/Faugus/faugus-launcher'
 license=(MIT)
