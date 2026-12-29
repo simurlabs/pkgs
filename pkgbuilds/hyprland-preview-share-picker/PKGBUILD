@@ -8,7 +8,9 @@
 # (virtual machines, some projectors) or cannot be built, and make output
 # selection use the right click setting. Our version says so:
 # 0.3.1.r9.g0ebcd56 (nine commits after the tag) sorts below the next
-# release, so the upstream watcher moves to it.
+# release. The watcher cannot move commit pins, so this recipe is not
+# watched (meta.json says why); the next release is taken by hand, back on
+# a tag pin.
 #
 # Both git sources are pinned by commit, the protocols submodule to the
 # commit the picker itself records. Crates come from Cargo.lock only
