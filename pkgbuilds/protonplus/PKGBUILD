@@ -1,0 +1,34 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# ProtonPlus: manage Proton, Wine and other compatibility tools for Steam,
+# Lutris, Heroic and Bottles, a GTK4/libadwaita app. GPL-3.0-or-later.
+# Built from the release source tarball, pinned by SHA-256 (the digest in
+# upstream's signed SHA256SUMS), following the recipe upstream keeps for
+# this system: meson, the test suite in a D-Bus session.
+
+pkgname=protonplus
+pkgver=0.6.10
+pkgrel=1
+pkgdesc='Manage compatibility tools for game launchers (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/Vysp3r/ProtonPlus'
+license=(GPL-3.0-or-later)
+depends=(cairo ca-certificates dconf glib2 glibc glib-networking 'gtk4>=4.14'
+         json-glib 'libadwaita>=1.5' libarchive libgee libsoup3 libyaml 'sdl3>=3.2' sqlite)
+makedepends=(gettext glib2-devel libxml2 make meson ninja vala)
+checkdepends=(appstream dbus desktop-file-utils git ttf-dejavu xorg-server-xvfb xorg-xauth)
+options=(!debug)
+source=("$url/releases/download/v$pkgver/ProtonPlus-$pkgver-source.tar.gz")
+sha256sums=('170933482f09bb78f10b63a09e5295b55640e6759f6a662e60c28c4aafc0177d')
+
+build() {
+    arch-meson "ProtonPlus-$pkgver" build
+    meson compile -C build
+}
+
+check() {
+    dbus-run-session -- meson test -C build --print-errorlogs
+}
+
+package() {
+    DESTDIR="$pkgdir" meson install -C build --no-rebuild
+}
