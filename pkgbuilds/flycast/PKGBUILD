@@ -17,7 +17,7 @@ pkgdesc='Dreamcast, Naomi and Atomiswave emulator (Simurvan package of the upstr
 arch=(x86_64)
 url='https://github.com/flyinghead/flycast'
 license=(GPL-2.0-only)
-depends=(glibc libx11 alsa-lib libgpg-error libnsl libpng systemd-libs hicolor-icon-theme)
+depends=(glibc libx11 alsa-lib libgpg-error libpng systemd-libs hicolor-icon-theme)
 makedepends=(squashfs-tools)
 options=(!strip !debug)
 _appimage=flycast-x86_64-$pkgver.AppImage
@@ -67,4 +67,7 @@ prepare() {
 
 package() {
     _install_appdir flycast
+    # The AppImage carries a libwrap.so.0 that nothing in it links
+    # (no DT_NEEDED names it) and that needs a libnsl.so.2 no system has.
+    rm "$pkgdir/opt/$pkgname/usr/lib/libwrap.so.0"
 }
