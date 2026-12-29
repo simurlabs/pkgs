@@ -672,6 +672,28 @@ if command -v bsdtar >/dev/null; then
         "$(awk -F'\t' '$3 ~ /^beta-/ {print $5}' "$rel/publish-log.tsv" | xargs)"
 fi
 
+# GitLab releases: dated by GitLab's released_at (lightweight tags have no
+# date of their own, so a git-tag watch would never propose them).
+gl=$tmp/gitlab && mkdir -p "$gl/stub"
+cat >"$gl/releases.json" <<'JSON'
+[
+  {"tag_name": "1.5.0", "released_at": "2099-01-01T00:00:00.000Z", "upcoming_release": false},
+  {"tag_name": "1.4.0", "released_at": "2020-01-01T00:00:00.000Z", "upcoming_release": true},
+  {"tag_name": "1.3.0", "released_at": "2020-01-01T00:00:00.000Z", "upcoming_release": false},
+  {"tag_name": "nightly", "released_at": "2020-01-01T00:00:00.000Z", "upcoming_release": false}
+]
+JSON
+printf '#!/bin/sh\necho "$*" >>"%s/urls"\ncat "%s/releases.json"\n' "$gl" "$gl" >"$gl/stub/curl" && chmod +x "$gl/stub/curl"
+glmeta="jq '.upstream = {type: \"gitlab-release\", project: \"group/sub/hello\", version_regex: \"^([0-9.]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json"
+# 1.5.0 is too new, 1.4.0 is an upcoming release, 1.3.0 is proposed.
+run_case "upstream check: a GitLab release counts from its release date" 0 "hello 1.2.3 1.3.0" \
+    "$glmeta" env PATH="$gl/stub:$PATH" "$here/bin/upstream" check
+unit "upstream check: the GitLab project path is URL-encoded" "yes" \
+    "$(grep -q 'projects/group%2Fsub%2Fhello/releases' "$gl/urls" && echo yes || echo no)"
+run_case "gitlab-release passes the recipe checks" 0 "ok: 1 recipe" "$glmeta" "$C"
+run_case "gitlab-release needs a project path" 1 "upstream.project must be" \
+    "$glmeta && jq '.upstream.project = \"https://gitlab.com/x\"' $R/meta.json >m && mv m $R/meta.json" "$C"
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"
