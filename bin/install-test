@@ -5,9 +5,10 @@
 #   1. pacman -U resolves every dependency from the snapshot;
 #   2. pacman -Qkk finds every file as packaged;
 #   3. ldd -r on every ELF file: a missing library fails; an undefined
-#      symbol fails in a program (it would not start) and is reported in a
-#      library (plugins often take symbols from the program that loads
-#      them). Libraries the package bundles are on the search path, as the
+#      symbol of a program itself fails (it would not start); one of a
+#      library is reported (plugins often take symbols from the program
+#      that loads them), whether ldd met it checking the library or a
+#      program that loads it. Libraries the package bundles are on the search path, as the
 #      package's own launcher sets them. meta.json "ldd_ignore" may name
 #      paths (globs) to leave out, each with a reason;
 #   4. meta.json "smoke", when set, runs as an ordinary user (for example
@@ -44,6 +45,7 @@ say() {
     printf '%s\n' "$*" >>"$report"
 }
 
+pacman_extract_everything
 use_snapshot
 pacman_install binutils namcap
 files=()
@@ -98,13 +100,12 @@ for p in "${files[@]}"; do
             missing=$((missing + 1))
             fail "ldd: $f needs a library nothing provides: $(grep 'not found' <<<"$lout" | awk '{print $1}' | sort -u | tr '\n' ' ')"
         fi
-        if grep -q '^undefined symbol' <<<"$lout"; then
-            if readelf -lW "$f" 2>/dev/null | grep -q 'Requesting program interpreter'; then
-                undefined=$((undefined + 1))
-                fail "ldd -r: program $f has undefined symbols: $(grep '^undefined symbol' <<<"$lout" | head -n 3 | tr '\n' ' ')"
-            else
-                say "- note: library $f has undefined symbols (taken from what loads it): $(grep -c '^undefined symbol' <<<"$lout")"
-            fi
+        own=$(ldd_own_undefined "$f" <<<"$lout")
+        if [[ -n $own ]] && readelf -lW "$f" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+            undefined=$((undefined + 1))
+            fail "ldd -r: program $f has undefined symbols: $(head -n 3 <<<"$own" | tr '\n' ' ')"
+        elif [[ -n $own ]]; then
+            say "- note: library $f has $(wc -l <<<"$own") undefined symbol(s) (taken from what loads it)"
         fi
     done
     say "- ldd -r $pkg: $elves ELF file(s), $missing with a missing library, $undefined program(s) with undefined symbols"

@@ -145,6 +145,25 @@ if command -v bsdtar >/dev/null; then
         "$mkpkg && bsdtar --uid 0 --gid 0 --uname root --gname root -cf hello.pkg.tar.zst --zstd -C p .PKGINFO .MTREE usr" "$P" hello.pkg.tar.zst
 fi
 
+# lib/common.sh helpers used by the install test.
+unit() {
+    local title=$1 want=$2 got=$3
+    if [[ $got == "$want" ]]; then
+        pass=$((pass + 1)); printf 'ok   %s\n' "$title"
+    else
+        failed=$((failed + 1)); printf 'FAIL %s\nwanted: %q\ngot:    %q\n' "$title" "$want" "$got"
+    fi
+}
+conf=$tmp/pacman.conf
+printf '[options]\nNoExtract  = usr/share/man/* usr/share/doc/*\nNoExtract = usr/share/locale/*\nHoldPkg = pacman\n' >"$conf"
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; pacman_extract_everything "$2" && cat "$2"' _ "$here" "$conf")
+unit "install test container extracts every file (no NoExtract)" $'[options]\nHoldPkg = pacman' "$got"
+sample=$'\tlibfoo.so.1 => /opt/x/lib/libfoo.so.1 (0x1)\nundefined symbol: own_sym\t(/opt/x/bin/prog)\nundefined symbol: ff_hevc_decode_nal_sei\t(/opt/x/lib/libavcodec.so.62)\nundefined symbol: other_own\t(/opt/x/bin/prog)'
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_own_undefined /opt/x/bin/prog <<<"$2"' _ "$here" "$sample")
+unit "ldd -r: a program's own undefined symbols, not its libraries'" $'own_sym\nother_own' "$got"
+got=$(PKGS_ROOT=$here bash -c 'source "$1/lib/common.sh"; ldd_own_undefined /opt/x/lib/libavcodec.so.62 <<<"$2"' _ "$here" "$sample")
+unit "ldd -r: a library's own undefined symbols" "ff_hevc_decode_nal_sei" "$got"
+
 # The workflows build in the image data/build.conf names.
 image=$(sed -n 's/^IMAGE=//p' "$here/data/build.conf")
 for wf in "$here"/.github/workflows/*.yml; do
