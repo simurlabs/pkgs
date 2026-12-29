@@ -12,7 +12,12 @@
 # plugins carry the build machine's library path in their RUNPATH
 # (/home/runner/...); that is replaced with $ORIGIN, so a library is
 # never looked up in a directory another user could create, and package()
-# refuses any RUNPATH outside the bundle.
+# refuses any ELF in it whose RUNPATH still points outside.
+#
+# lib/libdartjni.so is Dart's bridge to a Java VM, bundled through a
+# transitive Dart dependency used on Android (LocalSend's own code never
+# calls JNI); it is kept as shipped and left out of the install test's
+# library check (meta.json) rather than given a Java dependency.
 #
 # Moving the pin: pkgver and the checksums together (the upstream watcher
 # does both).
@@ -24,7 +29,7 @@ pkgdesc='Share files with nearby devices over the local network (Simurvan packag
 arch=(x86_64)
 url='https://localsend.org'
 license=(Apache-2.0)
-depends=(fontconfig gtk3 libayatana-appindicator libepoxy xdg-user-dirs)
+depends=(ayatana-ido fontconfig gtk3 libayatana-appindicator libayatana-indicator libepoxy xdg-user-dirs)
 makedepends=(patchelf)
 conflicts=(localsend-bin)
 options=(!strip !debug)
@@ -68,21 +73,35 @@ package() {
     # Everything root-owned, nothing setuid or writable by others.
     chmod -R u=rwX,go=rX "$dest"
     chmod 0755 "$dest/localsend_app"
-    # Libraries are found inside the bundle only.
+    # Libraries are found inside the bundle only. Every ELF in the bundle
+    # is checked: a library in lib/ with a foreign RUNPATH gets $ORIGIN (its
+    # neighbours), and anything else still pointing outside fails the build.
     # shellcheck disable=SC2016 # the literal $ORIGIN, expanded by the loader
-    local so rp origin='$ORIGIN'
-    for so in "$dest"/lib/*.so; do
-        rp=$(patchelf --print-rpath "$so") || return 1
-        if [[ -n $rp && $rp != "$origin" ]]; then
-            patchelf --set-rpath "$origin" "$so" || return 1
-        fi
-    done
-    for so in "$dest/localsend_app" "$dest"/lib/*.so; do
-        rp=$(patchelf --print-rpath "$so") || return 1
+    local origin='$ORIGIN' f rp
+    local -a elves=()
+    while IFS= read -r -d '' f; do
+        [[ $(head -c 4 "$f" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]] && elves+=("$f")
+    done < <(find "$dest" -type f -print0 | sort -z)
+    ((${#elves[@]})) || {
+        echo "no ELF files found in the bundle" >&2
+        return 1
+    }
+    for f in "${elves[@]}"; do
+        rp=$(patchelf --print-rpath "$f") || return 1
         case $rp in
         '' | "$origin" | "$origin/lib") ;;
         *)
-            echo "${so#"$pkgdir"} still looks up libraries in $rp" >&2
+            [[ ${f%/*} == "$dest/lib" ]] || continue
+            patchelf --set-rpath "$origin" "$f" || return 1
+            ;;
+        esac
+    done
+    for f in "${elves[@]}"; do
+        rp=$(patchelf --print-rpath "$f") || return 1
+        case $rp in
+        '' | "$origin" | "$origin/lib") ;;
+        *)
+            echo "${f#"$pkgdir"} still looks up libraries in $rp" >&2
             return 1
             ;;
         esac

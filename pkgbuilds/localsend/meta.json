@@ -11,5 +11,11 @@
   "release_ring": "fast",
   "auto_merge": false,
   "rebuild_on": [],
-  "reproducible": true
+  "reproducible": true,
+  "ldd_ignore": [
+    {
+      "path": "opt/localsend/lib/libdartjni.so",
+      "reason": "Dart's bridge to a Java VM (needs libjvm.so), bundled through a transitive Dart dependency used on Android; LocalSend's own code never calls JNI"
+    }
+  ]
 }
