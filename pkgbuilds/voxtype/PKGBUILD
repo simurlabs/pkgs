@@ -1,0 +1,156 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Voxtype: push-to-talk voice-to-text, typed where the cursor is. MIT.
+# Built from the release tarball, after upstream's own source recipe for
+# this system, with the CPU floor of upstream's own distribution packages:
+#
+#   * three daemons in /usr/lib/voxtype: voxtype-native (CPU),
+#     voxtype-vulkan (Whisper and GGUF models on the GPU) and voxtype-onnx
+#     (the ONNX engines, loading onnxruntime at run time when it is
+#     installed), plus the GGUF workers, the OSD frontends, the meetings
+#     window and the audio bridge;
+#   * CPU code for Haswell and newer (AVX2, FMA, F16C, BMI2, no AVX-512),
+#     never the build machine's own CPU (GGML_NATIVE off);
+#   * crates only from Cargo.lock (cargo fetch --locked, then --frozen);
+#     build paths are remapped out of the binaries.
+#
+# /usr/bin/voxtype is a link the install script manages (see there).
+# Left out: upstream's settings plugin for another desktop.
+
+pkgname=voxtype
+pkgver=1.4.5
+pkgrel=1
+pkgdesc='Push-to-talk voice-to-text that types where the cursor is (Simurvan build)'
+arch=(x86_64)
+url='https://voxtype.io'
+license=(MIT)
+# The OSD frontends and the Vulkan daemon link these directly, so they are
+# needed for every installed binary to load (upstream lists them optional).
+depends=(alsa-lib bash curl gcc-libs glibc gtk4 gtk4-layer-shell libxkbcommon
+         vulkan-icd-loader wayland)
+makedepends=(cargo clang cmake git pkgconf shaderc spirv-headers vulkan-headers)
+checkdepends=(bubblewrap)
+optdepends=('wtype: typing on Wayland'
+            'dotool: typing with keyboard layout support'
+            'wl-clipboard: clipboard output on Wayland'
+            'libnotify: notifications'
+            'pipewire-alsa: capture through PipeWire'
+            'onnxruntime: the ONNX engines (1.24 or newer)'
+            'quickshell: Quickshell OSD'
+            'libpulse: the other side of a call in meeting mode'
+            'ffmpeg: meeting audio import and playback'
+            'bubblewrap: sandbox for the meeting assistant')
+backup=(etc/voxtype/config.toml)
+options=(!lto !debug)
+install=voxtype.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/peteonrails/voxtype/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('c76f2032f0a7af089a52ba966b91667297552f61eaf07b49e19ba30a09627e4d')
+
+_features_companion=osd-gtk4,osd-native,meetings-gtk4
+_gguf=gguf,cohere-gguf,parakeet-gguf
+
+_env() {
+    export CARGO_HOME="$srcdir/cargo-home"
+    export CC=clang CXX=clang++
+    export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+    export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+    # Haswell floor for Rust and whisper.cpp alike; transcribe.cpp takes its
+    # floor from the repository's .cargo/config.toml (the same one).
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=haswell -C target-feature=-avx512f,-avx512bw,-avx512cd,-avx512dq,-avx512vl,-gfni --remap-path-prefix=$srcdir=/build --remap-path-prefix=$CARGO_HOME=/cargo"
+    export GGML_NATIVE=OFF GGML_AVX512=OFF
+    export CMAKE_C_FLAGS="-fPIC -mno-avx512f -mno-gfni -ffile-prefix-map=$srcdir=/build"
+    export CMAKE_CXX_FLAGS="-fPIC -mno-avx512f -mno-gfni -ffile-prefix-map=$srcdir=/build"
+}
+
+prepare() {
+    cd "$pkgname-$pkgver" || return
+    grep -q 'TRANSCRIBE_X86_CONSERVATIVE=ON' .cargo/config.toml || {
+        echo ".cargo/config.toml no longer pins transcribe.cpp's CPU floor; review" >&2
+        return 1
+    }
+    _env
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver" || return
+    _env
+    # Each GPU feature set in its own target directory (upstream requires
+    # that they share no artifacts).
+    CARGO_TARGET_DIR=target cargo build --frozen --release --bin voxtype --features "$_gguf"
+    CARGO_TARGET_DIR=target cargo build --frozen --release -p voxtype-gguf-worker
+    CARGO_TARGET_DIR=target-vulkan cargo build --frozen --release --bin voxtype --features gpu-vulkan
+    CARGO_TARGET_DIR=target-vulkan cargo build --frozen --release -p voxtype-gguf-worker --features vulkan
+    CARGO_TARGET_DIR=target-onnx cargo build --frozen --release --bin voxtype \
+        --features "parakeet-load-dynamic,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization,$_gguf"
+    CARGO_TARGET_DIR=target cargo build --frozen --release \
+        --bin voxtype-osd --bin voxtype-osd-gtk4 --bin voxtype-osd-native \
+        --bin voxtype-osd-quickshell --bin voxtype-audio-bridge --bin voxtype-meetings-gtk4 \
+        --features "$_features_companion"
+    CARGO_TARGET_DIR=target cargo --frozen xtask man target/man
+}
+
+check() {
+    cd "$pkgname-$pkgver" || return
+    _env
+    # The meeting assistant's jail test needs unprivileged user namespaces,
+    # which a build container may not allow; only that test is skipped then.
+    local skip=()
+    if ! bwrap --ro-bind / / true 2>/dev/null; then
+        skip=(--skip meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home)
+    fi
+    # Release profile with exactly the CPU daemon's features: everything is
+    # already built, so only the test harnesses compile, and the voxtype
+    # binary the integration tests use is the packaged one, unchanged (a
+    # different feature set would rebuild it in place without GGUF). A debug
+    # profile would recompile every dependency, whisper.cpp included, and
+    # with two builds per run that exceeds the CI time limit.
+    CARGO_TARGET_DIR=target cargo test --frozen --release --lib --bins --tests \
+        --features "$_gguf" -- "${skip[@]}"
+    target/release/voxtype --version | grep -Fq "$pkgver" || {
+        echo "the built voxtype does not report $pkgver" >&2
+        return 1
+    }
+}
+
+package() {
+    cd "$pkgname-$pkgver" || return
+    local lib=$pkgdir/usr/lib/voxtype
+    install -Dm755 target/release/voxtype "$lib/voxtype-native"
+    install -Dm755 target-vulkan/release/voxtype "$lib/voxtype-vulkan"
+    install -Dm755 target-onnx/release/voxtype "$lib/voxtype-onnx"
+    install -Dm755 target/release/voxtype-gguf-worker "$lib/voxtype-gguf-worker"
+    install -Dm755 target-vulkan/release/voxtype-gguf-worker "$lib/voxtype-gguf-worker-vulkan"
+    install -Dm755 -t "$lib" target/release/voxtype-osd target/release/voxtype-osd-gtk4 \
+        target/release/voxtype-osd-native target/release/voxtype-osd-quickshell \
+        target/release/voxtype-meetings-gtk4
+    install -Dm755 packaging/scripts/meeting-speaker-host "$lib/meeting-speaker-host"
+    install -Dm755 target/release/voxtype-audio-bridge "$pkgdir/usr/bin/voxtype-audio-bridge"
+    install -Dm755 packaging/scripts/voxtype-configure-launcher "$pkgdir/usr/bin/voxtype-configure-launcher"
+    ln -s /usr/lib/voxtype/voxtype-osd "$pkgdir/usr/bin/voxtype-osd"
+
+    # Whole trees, so a file upstream adds is never missing (a QML module
+    # with a file missing does not load). Hidden and backup files dropped.
+    local tree dest
+    for tree in quickshell:quickshell examples/osd-packages:osd examples/osd-recipes:osd-recipes \
+        browser-extension/extension:browser-extension; do
+        dest=$pkgdir/usr/share/voxtype/${tree#*:}
+        install -d "$dest"
+        cp -a "${tree%%:*}/." "$dest/"
+        find "$dest" -mindepth 1 \( -name '.*' -o -name '*~' \) -prune -exec rm -rf {} +
+        find "$dest" -type d -exec chmod 755 {} +
+        find "$dest" -type f -exec chmod 644 {} +
+    done
+
+    install -Dm644 packaging/voxtype-configure.desktop "$pkgdir/usr/share/applications/voxtype-configure.desktop"
+    install -Dm644 packaging/voxtype-meetings.desktop "$pkgdir/usr/share/applications/voxtype-meetings.desktop"
+    install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/voxtype.svg"
+    install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/voxtype.png"
+    install -Dm644 config/default.toml "$pkgdir/etc/voxtype/config.toml"
+    install -Dm644 packaging/systemd/voxtype.service "$pkgdir/usr/lib/systemd/user/voxtype.service"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/INSTALL.md THIRD_PARTY.md
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 packaging/completions/voxtype.bash "$pkgdir/usr/share/bash-completion/completions/voxtype"
+    install -Dm644 packaging/completions/voxtype.zsh "$pkgdir/usr/share/zsh/site-functions/_voxtype"
+    install -Dm644 packaging/completions/voxtype.fish "$pkgdir/usr/share/fish/vendor_completions.d/voxtype.fish"
+    install -Dm644 -t "$pkgdir/usr/share/man/man1" target/man/*.1
+}

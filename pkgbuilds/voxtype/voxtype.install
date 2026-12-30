@@ -1,0 +1,48 @@
+# shellcheck shell=bash
+# /usr/bin/voxtype is a link no package owns: `sudo voxtype setup gpu
+# --enable` and `setup onnx --enable` point it at another variant in
+# /usr/lib/voxtype, and an owned file would be reset by every upgrade. These
+# hooks only ever create it, or remove it, when it points into
+# /usr/lib/voxtype; anything else at that path is left alone.
+
+_lib=/usr/lib/voxtype
+
+# Ours: the link's target, made absolute from /usr/bin and normalised
+# (it need not exist), lies inside /usr/lib/voxtype.
+_ours() {
+    local t
+    [ -L /usr/bin/voxtype ] || return 1
+    t=$(readlink -- /usr/bin/voxtype) || return 1
+    case $t in /*) ;; *) t=/usr/bin/$t ;; esac
+    t=$(realpath -m -- "$t") || return 1
+    case $t in "$_lib"/*) return 0 ;; *) return 1 ;; esac
+}
+
+_link() {
+    # A missing link, or one of ours that no longer resolves (its variant
+    # went away), points back at the CPU build.
+    if [ ! -e /usr/bin/voxtype ] && { [ ! -L /usr/bin/voxtype ] || _ours; }; then
+        ln -sfn "$_lib/voxtype-native" /usr/bin/voxtype
+    fi
+}
+
+post_install() {
+    _link
+    cat <<'MSG'
+Voxtype installed. Run `voxtype configure` to choose a model and a hotkey.
+Whisper on the GPU: install your GPU's Vulkan driver, then
+    sudo voxtype setup gpu --enable
+ONNX engines: install onnxruntime (1.24 or newer), then
+    sudo voxtype setup onnx --enable
+MSG
+}
+
+post_upgrade() {
+    _link
+}
+
+post_remove() {
+    if _ours; then
+        rm -f /usr/bin/voxtype
+    fi
+}
