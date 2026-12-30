@@ -21,7 +21,7 @@ pkgdesc='Discord desktop app with Vencord built in (Simurvan package of the upst
 arch=(x86_64)
 url='https://github.com/Vencord/Vesktop'
 license=(GPL-3.0-or-later MIT)
-depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon libxss mesa nss xdg-utils)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libpulse libxkbcommon libxss mesa nss xdg-utils)
 optdepends=('libnotify: notifications'
             'pipewire: screen sharing with audio on Wayland')
 options=(!strip !debug)
