@@ -12,7 +12,8 @@
 # Laid out as upstream lays it out: /usr/lib/mullvad-browser (with
 # is-packaged-app, so profiles live in the user's home, not beside the
 # program), /usr/bin/mullvad-browser, the desktop entry, licences. Left out:
-# the AppArmor profile written for other systems. The icon is the
+# the AppArmor profile written for other systems, and the bundled
+# libstdc++ fallback for older systems. The icon is the
 # browser's own 128 px one.
 
 pkgname=mullvad-browser
@@ -58,6 +59,11 @@ check() {
 
 package() {
     cp -a deb/usr "$pkgdir/"
+    # The bundled libstdc++ (GCC 10) is a fallback for systems older than
+    # it: the launcher uses it only when abicheck finds the system's older.
+    # Arch's is always newer, and the browser's helpers need symbols only a
+    # newer one has, so the fallback is left out.
+    rm -rf "$pkgdir/usr/lib/mullvad-browser/libstdc++"
     # Everything root-owned, nothing setuid or writable by others.
     chmod -R u=rwX,go=rX "$pkgdir/usr"
     install -Dm644 "deb/usr/lib/mullvad-browser/browser/chrome/icons/default/default128.png" \
