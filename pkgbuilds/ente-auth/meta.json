@@ -1,0 +1,18 @@
+{
+  "license": "AGPL-3.0-only",
+  "redistributable": true,
+  "license_evidence": "https://github.com/ente-io/ente/blob/auth-v4.4.27/LICENSE",
+  "upstream": {
+    "type": "github-release",
+    "repo": "ente-io/ente",
+    "version_regex": "^auth-v([0-9]+\\.[0-9]+\\.[0-9]+)$",
+    "min_release_age": "24h"
+  },
+  "release_ring": "fast",
+  "auto_merge": false,
+  "rebuild_on": [],
+  "reproducible": true,
+  "ldd_ignore": [
+    {"path": "usr/share/enteauth/lib/libdartjni.so", "reason": "Dart's Java bridge: it needs a JVM's libjvm.so and is loaded only when Dart code calls into Java, which the desktop app does not"}
+  ]
+}
