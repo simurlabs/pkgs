@@ -1,0 +1,74 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Mullvad Browser: the privacy browser built by the Tor Project and Mullvad
+# (Tor Browser's anti-fingerprinting without the Tor network), with uBlock
+# Origin and NoScript. MPL-2.0, with the bundled extensions' GPL and the
+# fonts' OFL.
+#
+# Trust chain: the release's own system-install package (its .deb, the
+# layout upstream ships for installing into /usr) is signed by the Tor
+# Browser Developers key, vendored in keys/pgp, so makepkg verifies it with
+# no keyserver; our sha256sums pin it as well. Only its files are used.
+#
+# Laid out as upstream lays it out: /usr/lib/mullvad-browser (with
+# is-packaged-app, so profiles live in the user's home, not beside the
+# program), /usr/bin/mullvad-browser, the desktop entry, licences. Left out:
+# the AppArmor profile written for other systems, and the bundled
+# libstdc++ fallback for older systems. The icon is the
+# browser's own 128 px one.
+
+pkgname=mullvad-browser
+pkgver=16.0.4
+pkgrel=1
+pkgdesc='Privacy-focused web browser by the Tor Project and Mullvad (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://mullvad.net/browser'
+license=(MPL-2.0 GPL-3.0-or-later GPL-2.0-or-later OFL-1.1)
+depends=(alsa-lib at-spi2-core cairo dbus fontconfig freetype2 gcc-libs gdk-pixbuf2 glib2 glibc gtk3
+         libx11 libxcb libxcomposite libxcursor libxdamage libxext libxfixes libxi libxrandr libxrender pango)
+optdepends=('ffmpeg: playing H.264 and AAC media')
+options=(!strip !debug)
+source=("$pkgname-$pkgver.deb::https://github.com/mullvad/mullvad-browser/releases/download/$pkgver/mullvad-browser_$pkgver-1_amd64.deb"
+        "$pkgname-$pkgver.deb.asc::https://github.com/mullvad/mullvad-browser/releases/download/$pkgver/mullvad-browser_$pkgver-1_amd64.deb.asc")
+noextract=("$pkgname-$pkgver.deb")
+sha256sums=('3436b6f987d1dc4d76b198b59daa540ff139d17e3d174ff7978a128601444ca1'
+            '47a2dae12a8a54d3c051a31fcf5e3ad87abc5973ced8c073ca851074c16f6d1e')
+validpgpkeys=(EF6E286DDA85EA2A4BA7DE684E2C6E8793298290)
+
+prepare() {
+    rm -rf deb
+    mkdir deb
+    bsdtar -xOf "$pkgname-$pkgver.deb" data.tar.xz | bsdtar --no-same-owner --no-same-permissions -xf - -C deb
+}
+
+check() {
+    local f
+    for f in usr/lib/mullvad-browser/mullvadbrowser usr/lib/mullvad-browser/start-mullvad-browser \
+        usr/lib/mullvad-browser/is-packaged-app usr/lib/mullvad-browser/libxul.so \
+        usr/lib/mullvad-browser/browser/chrome/icons/default/default128.png \
+        usr/share/applications/mullvad-browser.desktop; do
+        [[ -e deb/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+    [[ $(readlink deb/usr/bin/mullvad-browser) == ../lib/mullvad-browser/start-mullvad-browser ]] || {
+        echo "usr/bin/mullvad-browser no longer links to the launcher; review the packaging" >&2
+        return 1
+    }
+}
+
+package() {
+    cp -a deb/usr "$pkgdir/"
+    # The bundled libstdc++ (GCC 10) is a fallback for systems older than
+    # it: the launcher uses it only when abicheck finds the system's older.
+    # Arch's is always newer, and the browser's helpers need symbols only a
+    # newer one has, so the fallback is left out.
+    rm -rf "$pkgdir/usr/lib/mullvad-browser/libstdc++"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$pkgdir/usr"
+    install -Dm644 "deb/usr/lib/mullvad-browser/browser/chrome/icons/default/default128.png" \
+        "$pkgdir/usr/share/icons/hicolor/128x128/apps/mullvad-browser.png"
+    install -d "$pkgdir/usr/share/licenses/$pkgname"
+    ln -s /usr/share/doc/mullvad-browser/Licenses "$pkgdir/usr/share/licenses/$pkgname/Licenses"
+    ln -s /usr/share/doc/mullvad-browser/copyright "$pkgdir/usr/share/licenses/$pkgname/copyright"
+}
