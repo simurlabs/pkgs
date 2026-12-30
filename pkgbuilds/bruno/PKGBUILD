@@ -1,0 +1,67 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Bruno: an open-source, offline-first API client that keeps collections as
+# plain files beside the code. MIT; the bundled Electron runtime is MIT
+# with Chromium's licences.
+#
+# Upstream's x86_64 Linux release (its .deb, the only Linux build besides
+# the AppImage and RPM), pinned by SHA-256 (the digest GitHub records for
+# the asset); only its files are used, laid out in /opt/bruno with
+# /usr/bin/bruno linking to it and upstream's icons. The setuid
+# chrome-sandbox helper is installed without its setuid bit (Electron then
+# sandboxes with unprivileged user namespaces); the AppArmor profile written
+# for other systems is left out. The desktop entry is ours, with upstream's
+# name, comment and bruno:// handler.
+
+pkgname=bruno
+pkgver=4.4.0
+pkgrel=1
+pkgdesc='Open-source API client for exploring and testing APIs (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://github.com/usebruno/bruno'
+license=(MIT)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon libxss mesa nss xdg-utils)
+optdepends=('libnotify: notifications')
+options=(!strip !debug)
+source=("$pkgname-$pkgver.deb::$url/releases/download/v$pkgver/bruno_${pkgver}_amd64_linux.deb"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/usebruno/bruno/v$pkgver/license.md"
+        bruno.desktop)
+noextract=("$pkgname-$pkgver.deb")
+sha256sums=('5d9e05b4fd2c4ecfbf24fc4280622d4c3a17db22c5ab709eea8ab13db46cf2a0'
+            '8891070a847e5047bf77d38d88d7dfbab1beab41e37c802b9f5b23f2bbb9c7be'
+            '6ec7638039fe01b18afa2856cd9b0c1eb1d269714aad09da852d01af970a05d4')
+
+prepare() {
+    rm -rf deb
+    mkdir deb
+    bsdtar -xOf "$pkgname-$pkgver.deb" data.tar.xz | bsdtar --no-same-owner --no-same-permissions -xf - -C deb
+}
+
+check() {
+    local f
+    for f in opt/Bruno/bruno opt/Bruno/chrome-sandbox opt/Bruno/resources/app.asar \
+        opt/Bruno/LICENSE.electron.txt opt/Bruno/LICENSES.chromium.html usr/share/icons/hicolor/256x256/apps/bruno.png; do
+        [[ -f deb/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/bruno
+    install -d "$dest" "$pkgdir/usr/bin" "$pkgdir/usr/share"
+    cp -a deb/opt/Bruno/. "$dest/"
+    rm -f "$dest/resources/apparmor-profile"
+    # Everything root-owned, nothing setuid or writable by others; the
+    # programs keep their execute bits.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 755 "$dest/bruno" "$dest/chrome-sandbox" "$dest/chrome_crashpad_handler"
+    ln -s /opt/bruno/bruno "$pkgdir/usr/bin/bruno"
+    cp -a deb/usr/share/icons "$pkgdir/usr/share/"
+    find "$pkgdir/usr/share/icons" -type d -exec chmod 755 {} +
+    find "$pkgdir/usr/share/icons" -type f -exec chmod 644 {} +
+    install -Dm644 bruno.desktop "$pkgdir/usr/share/applications/bruno.desktop"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$dest/LICENSE.electron.txt" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.electron.txt"
+    install -Dm644 "$dest/LICENSES.chromium.html" "$pkgdir/usr/share/licenses/$pkgname/LICENSES.chromium.html"
+}

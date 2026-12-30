@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Bruno
+GenericName=API Client
+Comment=Open-source API client for exploring and testing APIs
+Exec=/usr/bin/bruno %U
+Icon=bruno
+Terminal=false
+Type=Application
+StartupWMClass=Bruno
+MimeType=x-scheme-handler/bruno;
+Categories=Development;WebDevelopment;
+Keywords=api;rest;http;graphql;request;
