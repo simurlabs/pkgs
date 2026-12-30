@@ -1,0 +1,81 @@
+# shellcheck shell=bash disable=SC2034,SC2154,SC2016
+# Ente Auth: an open-source, end-to-end encrypted two-factor authenticator
+# with sync across devices (or fully offline). AGPL-3.0-only.
+#
+# Upstream's x86_64 Linux release (its .deb), pinned by SHA-256: the digest
+# in the release's SHA256SUMS and the one GitHub records for the asset. Only
+# its files are used: the Flutter bundle in /usr/share/enteauth (where the
+# app and its AppStream id expect it), /usr/bin/enteauth linking to it,
+# upstream's desktop entry, icons and AppStream file.
+#
+# The bundled plugin libraries carry RUNPATHs pointing at the upstream build
+# machine (/home/runner/...) and a JDK; a local user able to create such a
+# directory could get libraries loaded into the app. They are rewritten to
+# $ORIGIN, the bundle's own lib folder, which is where their one bundled
+# dependency (the Flutter engine) lives.
+
+pkgname=ente-auth
+pkgver=4.4.27
+pkgrel=1
+pkgdesc='End-to-end encrypted two-factor authenticator (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://github.com/ente-io/ente'
+license=(AGPL-3.0-only)
+depends=(ayatana-ido curl gcc-libs glibc gtk3 libayatana-appindicator libayatana-indicator
+         libdbusmenu-glib libepoxy libsecret polkit)
+makedepends=(patchelf)
+options=(!strip !debug)
+source=("$pkgname-$pkgver.deb::$url/releases/download/auth-v$pkgver/ente-auth-v$pkgver-x86_64.deb"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/ente-io/ente/auth-v$pkgver/LICENSE")
+noextract=("$pkgname-$pkgver.deb")
+sha256sums=('252800cc91404de982a00b6174a8f79da3380754c7aba482544329f4d90edde2'
+            '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0')
+
+prepare() {
+    rm -rf deb
+    mkdir deb
+    bsdtar -xOf "$pkgname-$pkgver.deb" data.tar.zst | bsdtar --no-same-owner --no-same-permissions -xf - -C deb
+    local f rp
+    for f in deb/usr/share/enteauth/lib/*.so; do
+        rp=$(patchelf --print-rpath "$f") || return 1
+        if [[ -n $rp && $rp != "\$ORIGIN" ]]; then
+            patchelf --set-rpath '$ORIGIN' "$f" || return 1
+        fi
+    done
+}
+
+check() {
+    local f
+    for f in usr/share/enteauth/enteauth usr/share/enteauth/lib/libapp.so usr/share/enteauth/lib/libflutter_linux_gtk.so \
+        usr/share/applications/enteauth.desktop usr/share/metainfo/enteauth.appdata.xml; do
+        [[ -f deb/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+    # No RUNPATH outside the bundle is left.
+    local rp
+    for f in deb/usr/share/enteauth/enteauth deb/usr/share/enteauth/lib/*.so; do
+        # A file patchelf cannot read fails here instead of passing as empty.
+        rp=$(patchelf --print-rpath "$f") || {
+            echo "patchelf cannot read $f" >&2
+            return 1
+        }
+        case $rp in
+            '' | '$ORIGIN' | '$ORIGIN/lib') ;;
+            *)
+                echo "$f still has RUNPATH $rp" >&2
+                return 1
+                ;;
+        esac
+    done
+}
+
+package() {
+    install -d "$pkgdir/usr/share" "$pkgdir/usr/bin"
+    cp -a deb/usr/share/. "$pkgdir/usr/share/"
+    chmod -R u=rwX,go=rX "$pkgdir/usr/share"
+    chmod 755 "$pkgdir/usr/share/enteauth/enteauth"
+    ln -s /usr/share/enteauth/enteauth "$pkgdir/usr/bin/enteauth"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
