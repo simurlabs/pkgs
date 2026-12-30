@@ -9,8 +9,11 @@
 #
 # A release counts only if its whole tag matches upstream.version_regex;
 # the regex's first group is the version. Pre-releases and drafts never
-# count (nor GitLab's upcoming releases). GITHUB_TOKEN, when set, is used
-# for the GitHub API.
+# count (nor GitLab's upcoming releases). For an npm package the regex is
+# matched against each published version (a pre-release has a "-", so a
+# regex without one never takes it), dated by the registry's publish time;
+# deprecated and unpublished versions never count. GITHUB_TOKEN, when set,
+# is used for the GitHub API.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 # shellcheck source=lib/common.sh
@@ -96,6 +99,21 @@ candidates() {
             # shellcheck disable=SC2001  # one tag per line
             sed 's|.*refs/tags/||' <<<"$tags" |
                 jq -Rr --arg re "$re" 'select(test($re)) | (match($re).captures[0].string) as $v | select($v != null) | "\($v)\t-\t\(.)"'
+            ;;
+        npm)
+            # The registry's full document: "time" dates every version.
+            # PKGS_NPM_REGISTRY points tests elsewhere.
+            local package enc body
+            package=$(jq -r '.upstream.package' "$meta")
+            enc=$(jq -rn --arg p "$package" '$p | sub("/"; "%2F")')
+            body=$(curl -fsSL "${PKGS_NPM_REGISTRY:-https://registry.npmjs.org}/$enc") || return 1
+            jq -r --arg re "$re" '. as $d | .time | to_entries[]
+                | select(.key != "created" and .key != "modified")
+                | select($d.versions[.key] != null and ($d.versions[.key].deprecated == null))
+                | select(.key | test($re))
+                | (.key | match($re).captures[0].string) as $v | select($v != null)
+                | (.value | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t
+                | "\($v)\t\($t)\t\(.key)"' <<<"$body" || return 1
             ;;
         *) return 0 ;;
     esac
