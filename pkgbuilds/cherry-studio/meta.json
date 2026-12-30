@@ -11,5 +11,11 @@
   "release_ring": "fast",
   "auto_merge": false,
   "rebuild_on": [],
-  "reproducible": true
+  "reproducible": true,
+  "ldd_ignore": [
+    {
+      "path": "opt/cherry-studio/resources/app.asar.unpacked/node_modules/@koromix/koffi-linux-x64/musl_x64/koffi.node",
+      "reason": "koffi's build for musl systems; on glibc it loads linux_x64/koffi.node beside it"
+    }
+  ]
 }
