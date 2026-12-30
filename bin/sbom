@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Write an SPDX 2.3 JSON SBOM for one built package: the package itself,
 # every pinned source of its recipe, and every package it was built with
-# (from its .BUILDINFO). The timestamp is the build's SOURCE_DATE_EPOCH, so
+# (from its .BUILDINFO). The package's declared licence is every licence its
+# PKGBUILD names, joined with AND (a package carrying bundled parts under
+# other licences is under all of them); --license is used only when the
+# PKGBUILD names none. The timestamp is the build's SOURCE_DATE_EPOCH, so
 # two identical builds give identical SBOMs.
 #
 #   bin/sbom --license SPDX FILE.pkg.tar.zst RECIPE_DIR
@@ -37,7 +40,9 @@ jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
        elif ($recipe["b2sums" + $s] | length) > 0 then {alg: "BLAKE2b-512", sums: $recipe["b2sums" + $s]}
        else {alg: "", sums: []} end) as $c
     | [range(0; $src | length) | {s: $src[.], alg: $c.alg, h: ($c.sums[.] // "")}];
-  ((group("") + group("_x86_64")) | to_entries | map(.value + {i: .key})) as $sources
+  ($recipe.license | map(if test(" ") then "(\(.))" else . end)
+   | if length == 0 then $license else join(" AND ") end) as $declared
+  | ((group("") + group("_x86_64")) | to_entries | map(.value + {i: .key})) as $sources
   | ($installed | split("\n") | map(select(length > 0))) as $tools
   | {
       spdxVersion: "SPDX-2.3",
@@ -49,7 +54,7 @@ jq -n --arg file "${pkg##*/}" --arg name "$name" --arg version "$version" \
       packages: (
         [{SPDXID: "SPDXRef-Package", name: $name, versionInfo: $version,
           downloadLocation: "NOASSERTION", filesAnalyzed: false,
-          licenseConcluded: "NOASSERTION", licenseDeclared: $license,
+          licenseConcluded: "NOASSERTION", licenseDeclared: $declared,
           copyrightText: "NOASSERTION",
           checksums: [{algorithm: "SHA256", checksumValue: $sha}]}]
         + [$sources[] | {
