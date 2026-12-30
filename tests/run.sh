@@ -729,6 +729,36 @@ st=0; out=$(root=$tmp/glp-bad && mkdir -p "$root" && good_recipe "$root" && cd "
 unit "upstream check: a failed second page fails the check and proposes nothing" "1 no" \
     "$st $([[ $out == *"hello 1.2.3"* ]] && echo yes || echo no)"
 
+# npm: versions dated by the registry's "time"; too new, deprecated,
+# unpublished (in time, not in versions) and pre-release versions never count.
+np=$tmp/npm && mkdir -p "$np/stub"
+cat >"$np/doc.json" <<'JSON'
+{
+  "time": {"created": "2020-01-01T00:00:00.000Z", "modified": "2099-01-01T00:00:00.000Z",
+           "1.2.3": "2020-01-01T00:00:00.000Z", "1.3.0": "2020-02-01T00:00:00.000Z",
+           "1.3.1": "2020-02-15T00:00:00.000Z",
+           "1.4.0": "2020-03-01T00:00:00.000Z", "1.5.0": "2020-04-01T00:00:00.000Z",
+           "1.6.0-beta.1": "2020-05-01T00:00:00.000Z", "1.7.0": "2099-01-01T00:00:00.000Z"},
+  "versions": {"1.2.3": {}, "1.3.0": {}, "1.3.1": {"deprecated": ""}, "1.4.0": {"deprecated": "broken"},
+               "1.6.0-beta.1": {}, "1.7.0": {}}
+}
+JSON
+printf '#!/bin/sh\necho "$*" >>"%s/urls"\ncat "%s/doc.json"\n' "$np" "$np" >"$np/stub/curl" && chmod +x "$np/stub/curl"
+npmeta="jq '.upstream = {type: \"npm\", package: \"@scope/hello\", version_regex: \"^([0-9]+[.][0-9]+[.][0-9]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json"
+# 1.7.0 is too new, 1.6.0-beta.1 a pre-release, 1.5.0 unpublished, 1.4.0
+# deprecated; 1.3.1's deprecation was lifted (an empty message): 1.3.1.
+run_case "upstream check: an npm version counts from its publish time" 0 "hello 1.2.3 1.3.1" \
+    "$npmeta" env PATH="$np/stub:$PATH" "$here/bin/upstream" check
+unit "upstream check: the npm scope's slash is encoded" "yes" \
+    "$(grep -q 'registry.npmjs.org/@scope%2Fhello' "$np/urls" && echo yes || echo no)"
+# A regex that would also match a pre-release's suffix still never takes it.
+run_case "upstream check: an npm pre-release never counts, whatever the regex" 0 "hello 1.2.3 1.3.1" \
+    "$npmeta && jq '.upstream.version_regex = \"^([0-9]+[.][0-9]+[.][0-9]+).*\$\"' $R/meta.json >m && mv m $R/meta.json" \
+    env PATH="$np/stub:$PATH" "$here/bin/upstream" check
+run_case "npm passes the recipe checks" 0 "ok: 1 recipe" "$npmeta" "$C"
+run_case "npm needs a package name" 1 "upstream.package must be" \
+    "$npmeta && jq '.upstream.package = \"https://www.npmjs.com/package/x\"' $R/meta.json >m && mv m $R/meta.json" "$C"
+
 # No foreign OS names in the repository (words only, not file formats).
 if bad=$(git -C "$here" grep -nIiE '\b(ubuntu|debian|fedora|o''marchy|cosmic|system76|manjaro|endeavour)\b' -- . ':!tests/run.sh' ':!.github/workflows/*' 2>/dev/null); then
     failed=$((failed + 1)); printf 'FAIL foreign OS names:\n%s\n' "$bad"

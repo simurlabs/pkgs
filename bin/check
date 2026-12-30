@@ -61,7 +61,7 @@ check_meta() {
     local type re age
     type=$(jq -r '.upstream.type // ""' "$meta")
     case $type in
-        github-release | gitlab-release | git-tag)
+        github-release | gitlab-release | git-tag | npm)
             re=$(jq -r '.upstream.version_regex // ""' "$meta")
             [[ $re == ^*\$ ]] || fail "$name" "upstream.version_regex must match the whole tag: start with ^ and end with \$"
             [[ $re == *"("*")"* ]] || fail "$name" "upstream.version_regex needs one group that captures the version"
@@ -70,6 +70,9 @@ check_meta() {
             if [[ $type == github-release ]]; then
                 jq -e '.upstream.repo | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")' "$meta" >/dev/null 2>&1 ||
                     fail "$name" "upstream.repo must be OWNER/NAME on GitHub"
+            elif [[ $type == npm ]]; then
+                jq -e '.upstream.package | test("^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")' "$meta" >/dev/null 2>&1 ||
+                    fail "$name" "upstream.package must be an npm package name (NAME or @SCOPE/NAME)"
             elif [[ $type == gitlab-release ]]; then
                 jq -e '.upstream.project | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")' "$meta" >/dev/null 2>&1 ||
                     fail "$name" "upstream.project must be the GitLab path GROUP/NAME (subgroups allowed)"
@@ -84,7 +87,7 @@ check_meta() {
             jq -e '.upstream.reason | type == "string" and length > 0' "$meta" >/dev/null 2>&1 ||
                 fail "$name" "upstream.type none needs upstream.reason (why it is not watched)"
             ;;
-        *) fail "$name" "upstream.type must be github-release, gitlab-release, git-tag or none" ;;
+        *) fail "$name" "upstream.type must be github-release, gitlab-release, git-tag, npm or none" ;;
     esac
     jq -e '(.release_ring // "normal") | IN("normal", "fast")' "$meta" >/dev/null ||
         fail "$name" "release_ring must be normal or fast"
