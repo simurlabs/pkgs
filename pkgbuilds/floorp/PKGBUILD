@@ -1,0 +1,71 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Floorp: a customisable, privacy-respecting web browser built on Firefox
+# (vertical tabs, split view, workspaces, a sidebar for web panels).
+# MPL-2.0.
+#
+# Upstream's Linux release tarball, pinned by SHA-256 (the digest GitHub
+# records for the asset; its file name has no version, so the source is
+# saved under one). Laid out as Firefox-based packages are: the program in
+# /usr/lib/floorp, /usr/bin/floorp linking to its launcher, our desktop
+# entry with the new-window and private-window actions, the browser's own
+# icons. Updates come from this repository, so a distribution policy turns
+# the built-in updater off and the updater program is left out.
+
+pkgname=floorp
+pkgver=12.21.6
+pkgrel=1
+pkgdesc='Customisable, privacy-respecting web browser built on Firefox (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://floorp.app'
+license=(MPL-2.0)
+depends=(alsa-lib at-spi2-core dbus fontconfig freetype2 gcc-libs glib2 glibc gtk3 libx11 libxcb
+         libxcomposite libxdamage libxext libxfixes libxrandr libxtst nss pango)
+optdepends=('ffmpeg: playing H.264 and AAC media'
+            'libnotify: notifications'
+            'pipewire: screen sharing on Wayland')
+options=(!strip !debug)
+source=("$pkgname-$pkgver.tar.xz::https://github.com/Floorp-Projects/Floorp/releases/download/v$pkgver/floorp-linux-x86_64.tar.xz"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/Floorp-Projects/Floorp/v$pkgver/LICENSE"
+        floorp.desktop
+        policies.json)
+noextract=("$pkgname-$pkgver.tar.xz")
+sha256sums=('831699e2a04b7a1eefac12740f7b696536b78b32e314daa24c58fe9a81d212e3'
+            '1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5'
+            '652ae32569314008e7703e83edaedd73fbfbf4e58b76347824519cf880b740ad'
+            'e977c3d690224dd727d8761d2c0a66ba41bfd02ae0fd7850c4545d06b5a8e63c')
+
+prepare() {
+    rm -rf floorp
+    bsdtar --no-same-owner --no-same-permissions -xf "$pkgname-$pkgver.tar.xz"
+    grep -q "^Version=$pkgver@" floorp/application.ini || {
+        echo "the tarball is not Floorp $pkgver" >&2
+        return 1
+    }
+}
+
+check() {
+    local f
+    for f in floorp floorp-bin libxul.so omni.ja browser/chrome/icons/default/default128.png; do
+        [[ -f floorp/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/usr/lib/floorp s
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -a floorp/. "$dest/"
+    rm -f "$dest/updater" "$dest/updater.ini" "$dest/update-settings.ini"
+    install -Dm644 policies.json "$dest/distribution/policies.json"
+    # Everything root-owned, nothing setuid or writable by others.
+    chmod -R u=rwX,go=rX "$dest"
+    ln -s /usr/lib/floorp/floorp "$pkgdir/usr/bin/floorp"
+    for s in 16 32 48 64 128; do
+        install -Dm644 "floorp/browser/chrome/icons/default/default$s.png" \
+            "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/floorp.png"
+    done
+    install -Dm644 floorp.desktop "$pkgdir/usr/share/applications/floorp.desktop"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
