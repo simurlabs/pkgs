@@ -1,0 +1,69 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Wave: an open-source, AI-native terminal with blocks for files, previews,
+# a browser and chat beside the shell. Apache-2.0; the bundled Electron
+# runtime is MIT with Chromium's licences.
+#
+# Upstream's Linux release archive, pinned by SHA-256 (the digest GitHub
+# records for the asset), with its bundled Electron and its wavesrv backend.
+# The wsh helpers for other systems and CPUs stay: Wave copies the matching
+# one to a remote host when it connects over SSH.
+#
+# Laid out in /opt/waveterm; /usr/bin/waveterm links to it. The setuid
+# chrome-sandbox helper is installed without its setuid bit (Electron then
+# sandboxes with unprivileged user namespaces). The desktop entry is ours,
+# with upstream's name, comment and categories; the icon is upstream's,
+# from the release tag.
+
+pkgname=waveterm
+pkgver=0.14.5
+pkgrel=1
+pkgdesc='Open-source AI-native terminal (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://github.com/wavetermdev/waveterm'
+license=(Apache-2.0 MIT)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon libxss mesa nss xdg-utils)
+optdepends=('libnotify: notifications')
+options=(!strip !debug)
+source=("$pkgname-$pkgver.zip::$url/releases/download/v$pkgver/waveterm-linux-x64-$pkgver.zip"
+        "waveterm-$pkgver.png::https://raw.githubusercontent.com/wavetermdev/waveterm/v$pkgver/build/icons/512x512.png"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/wavetermdev/waveterm/v$pkgver/LICENSE"
+        waveterm.desktop)
+noextract=("$pkgname-$pkgver.zip")
+sha256sums=('5be787d010efb7b185fc1d961b35fb81da645467b81abd5882e2754f88f9a981'
+            'e67462fff70652db4310cce1e30be24a00bc4fce102a77845fea1c520246ed28'
+            '2961c11688c782253260f3094ef85163871b9bcef1cfc21f8e0650170c736828'
+            '2998d035c876db23fc0bc7142da018963a8970ee10ba62e8f886164b1f930ec7')
+
+prepare() {
+    rm -rf app
+    mkdir app
+    bsdtar --no-same-owner --no-same-permissions -xf "$pkgname-$pkgver.zip" -C app
+}
+
+check() {
+    local f
+    for f in waveterm chrome-sandbox resources/app.asar "resources/app.asar.unpacked/dist/bin/wavesrv.x64" \
+        "resources/app.asar.unpacked/dist/bin/wsh-$pkgver-linux.x64" LICENSE.electron.txt LICENSES.chromium.html; do
+        [[ -f app/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/waveterm
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -a app/. "$dest/"
+    # Everything root-owned, nothing setuid or writable by others; the
+    # programs keep their execute bits.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 755 "$dest/waveterm" "$dest/chrome-sandbox" "$dest/chrome_crashpad_handler"
+    chmod 755 "$dest"/resources/app.asar.unpacked/dist/bin/*
+    ln -s /opt/waveterm/waveterm "$pkgdir/usr/bin/waveterm"
+    install -Dm644 waveterm.desktop "$pkgdir/usr/share/applications/waveterm.desktop"
+    install -Dm644 "waveterm-$pkgver.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/waveterm.png"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 app/LICENSE.electron.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE.electron.txt"
+    install -Dm644 app/LICENSES.chromium.html "$pkgdir/usr/share/licenses/$pkgname/LICENSES.chromium.html"
+}
