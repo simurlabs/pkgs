@@ -20,12 +20,12 @@
 
 pkgname=continue-cli
 pkgver=1.5.47
-pkgrel=1
+pkgrel=2
 pkgdesc='Continue terminal coding agent (cn) (Simurvan build)'
 arch=(x86_64)
 url='https://github.com/continuedev/continue'
 license=(Apache-2.0 LGPL-3.0-or-later)
-depends=(gcc-libs glibc nodejs)
+depends=(gcc-libs git glibc nodejs)
 makedepends=(jq npm)
 options=(!strip !debug)
 source=("$pkgname-$pkgver.tgz::https://registry.npmjs.org/@continuedev/cli/-/cli-$pkgver.tgz"
