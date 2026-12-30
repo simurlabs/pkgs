@@ -487,6 +487,13 @@ if command -v bsdtar >/dev/null; then
     got=$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
         jq -r '.packages[] | select(.SPDXID == "SPDXRef-Source-0") | .checksums[0].checksumValue')
     unit "sbom: an upper-case checksum is kept, lower-cased" "$(printf 'a%.0s' {1..64})" "$got"
+    # SBOM: the package's declared licence is every licence its PKGBUILD
+    # names (bundled parts under another licence), not only meta.json's one.
+    unit "sbom: one licence is declared as it is" "MIT" "$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '.packages[] | select(.SPDXID == "SPDXRef-Package") | .licenseDeclared')"
+    sed -i 's/^license=(MIT)$/license=(MIT CC-BY-4.0)/' "$sb2/r/pkgbuilds/hello/PKGBUILD"
+    unit "sbom: every licence of the PKGBUILD is declared" "MIT AND CC-BY-4.0" "$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '.packages[] | select(.SPDXID == "SPDXRef-Package") | .licenseDeclared')"
 fi
 # ldd -r: a required library that binds now and misses a symbol stops the
 # program from starting, so it fails the program; a lazily bound one is a note.
