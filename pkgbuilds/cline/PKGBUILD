@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034,SC2154
+# shellcheck shell=bash disable=SC2034,SC2154,SC2016
 # Cline CLI (cline), the open-source autonomous coding agent for the
 # terminal: edits files, runs commands, uses a browser, talks to many model
 # providers. Apache-2.0, with its bundled components' licences in
