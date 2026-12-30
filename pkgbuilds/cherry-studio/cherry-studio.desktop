@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Cherry Studio
+GenericName=AI Assistant
+Comment=Desktop client for many AI models, with assistants, agents and MCP tools
+Exec=/usr/bin/cherry-studio %U
+Icon=CherryStudio
+Terminal=false
+Type=Application
+StartupWMClass=CherryStudio
+MimeType=x-scheme-handler/cherrystudio;
+Categories=Utility;Development;
+Keywords=ai;llm;chat;assistant;agent;mcp;
