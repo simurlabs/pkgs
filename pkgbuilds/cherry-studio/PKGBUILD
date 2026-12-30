@@ -1,0 +1,71 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Cherry Studio: a desktop client for many AI model providers and local
+# models, with assistants, agents, a knowledge base and MCP tools.
+# AGPL-3.0-only; the bundled Electron runtime is MIT with Chromium's
+# licences.
+#
+# Upstream's x86_64 Linux release (its .deb), pinned by SHA-256 (the digest
+# GitHub records for the asset). Only its files are used, laid out in
+# /opt/cherry-studio (upstream's folder name has a space) with
+# /usr/bin/cherry-studio linking to it and upstream's icons. The setuid
+# chrome-sandbox helper is installed without its setuid bit (Electron then
+# sandboxes with unprivileged user namespaces); the AppArmor profile
+# written for other systems is left out. The desktop entry is ours, with
+# upstream's icon name and cherrystudio:// handler.
+
+pkgname=cherry-studio
+pkgver=2.2.12
+pkgrel=1
+pkgdesc='Desktop client for AI models with assistants, agents and MCP tools (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://github.com/CherryHQ/cherry-studio'
+license=(AGPL-3.0-only MIT)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libevdev libxkbcommon libxss mesa nss xdg-utils)
+optdepends=('libnotify: notifications')
+options=(!strip !debug)
+source=("$pkgname-$pkgver.deb::$url/releases/download/v$pkgver/Cherry-Studio-$pkgver-linux-x64.deb"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/CherryHQ/cherry-studio/v$pkgver/LICENSE"
+        cherry-studio.desktop)
+noextract=("$pkgname-$pkgver.deb")
+sha256sums=('1ed4ab7a669be81af555e6dd241f5d754e968a7ad6cccac7b2bcb065044c3bcf'
+            '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'
+            'afef5d8f0df79018fd9955e5932c804badbaa150d556e60a4d0a80e3676a7b8d')
+
+prepare() {
+    rm -rf deb
+    mkdir deb
+    bsdtar -xOf "$pkgname-$pkgver.deb" data.tar.xz | bsdtar --no-same-owner --no-same-permissions -xf - -C deb
+}
+
+check() {
+    local f
+    for f in CherryStudio chrome-sandbox resources/app.asar LICENSE.electron.txt LICENSES.chromium.html; do
+        [[ -f "deb/opt/Cherry Studio/$f" ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+    [[ -f deb/usr/share/icons/hicolor/256x256/apps/CherryStudio.png ]] || {
+        echo "the release has no 256 px icon" >&2
+        return 1
+    }
+}
+
+package() {
+    local dest=$pkgdir/opt/cherry-studio
+    install -d "$dest" "$pkgdir/usr/bin" "$pkgdir/usr/share"
+    cp -a "deb/opt/Cherry Studio/." "$dest/"
+    rm -f "$dest/resources/apparmor-profile"
+    # Everything root-owned, nothing setuid or writable by others; the
+    # programs keep their execute bits.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 755 "$dest/CherryStudio" "$dest/chrome-sandbox" "$dest/chrome_crashpad_handler"
+    ln -s /opt/cherry-studio/CherryStudio "$pkgdir/usr/bin/cherry-studio"
+    cp -a deb/usr/share/icons "$pkgdir/usr/share/"
+    find "$pkgdir/usr/share/icons" -type d -exec chmod 755 {} +
+    find "$pkgdir/usr/share/icons" -type f -exec chmod 644 {} +
+    install -Dm644 cherry-studio.desktop "$pkgdir/usr/share/applications/cherry-studio.desktop"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$dest/LICENSE.electron.txt" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.electron.txt"
+    install -Dm644 "$dest/LICENSES.chromium.html" "$pkgdir/usr/share/licenses/$pkgname/LICENSES.chromium.html"
+}
