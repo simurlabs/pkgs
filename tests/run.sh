@@ -736,16 +736,18 @@ cat >"$np/doc.json" <<'JSON'
 {
   "time": {"created": "2020-01-01T00:00:00.000Z", "modified": "2099-01-01T00:00:00.000Z",
            "1.2.3": "2020-01-01T00:00:00.000Z", "1.3.0": "2020-02-01T00:00:00.000Z",
+           "1.3.1": "2020-02-15T00:00:00.000Z",
            "1.4.0": "2020-03-01T00:00:00.000Z", "1.5.0": "2020-04-01T00:00:00.000Z",
            "1.6.0-beta.1": "2020-05-01T00:00:00.000Z", "1.7.0": "2099-01-01T00:00:00.000Z"},
-  "versions": {"1.2.3": {}, "1.3.0": {}, "1.4.0": {"deprecated": "broken"},
+  "versions": {"1.2.3": {}, "1.3.0": {}, "1.3.1": {"deprecated": ""}, "1.4.0": {"deprecated": "broken"},
                "1.6.0-beta.1": {}, "1.7.0": {}}
 }
 JSON
 printf '#!/bin/sh\necho "$*" >>"%s/urls"\ncat "%s/doc.json"\n' "$np" "$np" >"$np/stub/curl" && chmod +x "$np/stub/curl"
 npmeta="jq '.upstream = {type: \"npm\", package: \"@scope/hello\", version_regex: \"^([0-9]+[.][0-9]+[.][0-9]+)\$\", min_release_age: \"24h\"}' $R/meta.json >m && mv m $R/meta.json"
-# 1.7.0 is too new, 1.6.0-beta.1 a pre-release, 1.5.0 unpublished, 1.4.0 deprecated: 1.3.0.
-run_case "upstream check: an npm version counts from its publish time" 0 "hello 1.2.3 1.3.0" \
+# 1.7.0 is too new, 1.6.0-beta.1 a pre-release, 1.5.0 unpublished, 1.4.0
+# deprecated; 1.3.1's deprecation was lifted (an empty message): 1.3.1.
+run_case "upstream check: an npm version counts from its publish time" 0 "hello 1.2.3 1.3.1" \
     "$npmeta" env PATH="$np/stub:$PATH" "$here/bin/upstream" check
 unit "upstream check: the npm scope's slash is encoded" "yes" \
     "$(grep -q 'registry.npmjs.org/@scope%2Fhello' "$np/urls" && echo yes || echo no)"

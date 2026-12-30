@@ -12,7 +12,8 @@
 # count (nor GitLab's upcoming releases). For an npm package the regex is
 # matched against each published version (a pre-release has a "-", so a
 # regex without one never takes it), dated by the registry's publish time;
-# deprecated and unpublished versions never count. GITHUB_TOKEN, when set,
+# deprecated and unpublished versions never count (an empty deprecation
+# message is npm's way of lifting one). GITHUB_TOKEN, when set,
 # is used for the GitHub API.
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -109,7 +110,7 @@ candidates() {
             body=$(curl -fsSL "${PKGS_NPM_REGISTRY:-https://registry.npmjs.org}/$enc") || return 1
             jq -r --arg re "$re" '. as $d | .time | to_entries[]
                 | select(.key != "created" and .key != "modified")
-                | select($d.versions[.key] != null and ($d.versions[.key].deprecated == null))
+                | select($d.versions[.key] != null and (($d.versions[.key].deprecated // "") == ""))
                 | select(.key | test($re))
                 | (.key | match($re).captures[0].string) as $v | select($v != null)
                 | (.value | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t
