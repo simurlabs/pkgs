@@ -37,9 +37,9 @@ prepare() {
     bsdtar -xOf "$pkgname-$pkgver.deb" data.tar.zst | bsdtar --no-same-owner --no-same-permissions -xf - -C deb
     local f rp
     for f in deb/usr/share/enteauth/lib/*.so; do
-        rp=$(patchelf --print-rpath "$f")
+        rp=$(patchelf --print-rpath "$f") || return 1
         if [[ -n $rp && $rp != "\$ORIGIN" ]]; then
-            patchelf --set-rpath '$ORIGIN' "$f"
+            patchelf --set-rpath '$ORIGIN' "$f" || return 1
         fi
     done
 }
@@ -54,11 +54,17 @@ check() {
         }
     done
     # No RUNPATH outside the bundle is left.
+    local rp
     for f in deb/usr/share/enteauth/enteauth deb/usr/share/enteauth/lib/*.so; do
-        case $(patchelf --print-rpath "$f") in
+        # A file patchelf cannot read fails here instead of passing as empty.
+        rp=$(patchelf --print-rpath "$f") || {
+            echo "patchelf cannot read $f" >&2
+            return 1
+        }
+        case $rp in
             '' | '$ORIGIN' | '$ORIGIN/lib') ;;
             *)
-                echo "$f still has RUNPATH $(patchelf --print-rpath "$f")" >&2
+                echo "$f still has RUNPATH $rp" >&2
                 return 1
                 ;;
         esac
