@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Wave
+GenericName=Terminal
+Comment=Open-source AI-native terminal
+Exec=/usr/bin/waveterm %U
+Icon=waveterm
+Terminal=false
+Type=Application
+Categories=Development;Utility;TerminalEmulator;System;
+Keywords=developer;terminal;emulator;ai;
