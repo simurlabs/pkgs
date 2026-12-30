@@ -751,6 +751,10 @@ run_case "upstream check: an npm version counts from its publish time" 0 "hello 
     "$npmeta" env PATH="$np/stub:$PATH" "$here/bin/upstream" check
 unit "upstream check: the npm scope's slash is encoded" "yes" \
     "$(grep -q 'registry.npmjs.org/@scope%2Fhello' "$np/urls" && echo yes || echo no)"
+# A regex that would also match a pre-release's suffix still never takes it.
+run_case "upstream check: an npm pre-release never counts, whatever the regex" 0 "hello 1.2.3 1.3.1" \
+    "$npmeta && jq '.upstream.version_regex = \"^([0-9]+[.][0-9]+[.][0-9]+).*\$\"' $R/meta.json >m && mv m $R/meta.json" \
+    env PATH="$np/stub:$PATH" "$here/bin/upstream" check
 run_case "npm passes the recipe checks" 0 "ok: 1 recipe" "$npmeta" "$C"
 run_case "npm needs a package name" 1 "upstream.package must be" \
     "$npmeta && jq '.upstream.package = \"https://www.npmjs.com/package/x\"' $R/meta.json >m && mv m $R/meta.json" "$C"
