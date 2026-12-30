@@ -1,0 +1,77 @@
+# shellcheck shell=bash disable=SC2034,SC2154,SC2016
+# Continue CLI (cn), the open-source terminal coding agent from Continue:
+# interactive sessions or headless runs (-p) for scripts and CI, any model
+# provider, MCP tools. Apache-2.0.
+#
+# Installed from the npm release tarball (pinned by SHA-256; npm's own
+# SHA-512 integrity for it matches), with its few runtime dependencies from
+# the package-lock.json kept in this recipe: npm ci, production only, no
+# package scripts, every package checked against the lock's integrity hash.
+# The lock was made from the release's package.json with devDependencies
+# and scripts removed; prepare() removes the same two keys. A new release
+# needs a new lock. npm installs only the linux-x64 image-library (sharp)
+# build of the optional ones.
+#
+# /usr/bin/cn is a small launcher that marks the CLI as already updated
+# (CONTINUE_CLI_AUTO_UPDATED), which is upstream's own guard against
+# updating itself again: otherwise it runs npm install -g on start, and this
+# repository is what updates it. The LICENSE comes from the release's
+# commit (the npm package has none).
+
+pkgname=continue-cli
+pkgver=1.5.47
+pkgrel=1
+pkgdesc='Continue terminal coding agent (cn) (Simurvan build)'
+arch=(x86_64)
+url='https://github.com/continuedev/continue'
+license=(Apache-2.0 LGPL-3.0-or-later)
+depends=(gcc-libs glibc nodejs)
+makedepends=(jq npm)
+options=(!strip !debug)
+source=("$pkgname-$pkgver.tgz::https://registry.npmjs.org/@continuedev/cli/-/cli-$pkgver.tgz"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/continuedev/continue/d3f60ba9dd3fb5bfd3c91d6fbb41ce1aa768db45/LICENSE"
+        package-lock.json)
+noextract=("$pkgname-$pkgver.tgz")
+sha256sums=('bcf43fd5db041dbff4ee2eb9639a8cc732eba5d7f5ea137c0ef2025976fa3724'
+            'b14a17598cb08c4c7c82c070731126304e0a75d001ed59fb9ea3955a0b561802'
+            '91f8303684950964242878a9b8763f00ab2665f2e84abd302b55646527d09cd0')
+
+prepare() {
+    rm -rf package
+    bsdtar --no-same-owner -xf "$pkgname-$pkgver.tgz"
+    cd package || return
+    jq 'del(.devDependencies, .scripts)' package.json >package.json.new
+    mv package.json.new package.json
+    cp "$srcdir/package-lock.json" package-lock.json
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --cache "$srcdir/npm-cache"
+}
+
+check() {
+    cd package || return
+    [[ $(node dist/cn.js --version) == "$pkgver" ]] || {
+        echo "cn does not report $pkgver" >&2
+        return 1
+    }
+    # The launcher's guard must still be the one the CLI reads.
+    grep -qF 'CONTINUE_CLI_AUTO_UPDATED' dist/index.js || {
+        echo "the CLI no longer reads CONTINUE_CLI_AUTO_UPDATED; review the launcher" >&2
+        return 1
+    }
+}
+
+package() {
+    cd package || return
+    local dest=$pkgdir/usr/lib/$pkgname
+    install -d "$dest"
+    cp -a --no-preserve=ownership package.json package-lock.json README.md dist node_modules "$dest/"
+    find "$dest" -type d -exec chmod 755 {} +
+    find "$dest" -type f -exec chmod 644 {} +
+    chmod 755 "$dest/dist/cn.js"
+    install -d "$pkgdir/usr/bin"
+    printf '%s\n' '#!/bin/sh' \
+        ': "${CONTINUE_CLI_AUTO_UPDATED:=true}"' \
+        'export CONTINUE_CLI_AUTO_UPDATED' \
+        "exec /usr/lib/$pkgname/dist/cn.js \"\$@\"" >"$pkgdir/usr/bin/cn"
+    chmod 755 "$pkgdir/usr/bin/cn"
+    install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
