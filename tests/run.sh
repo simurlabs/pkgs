@@ -494,6 +494,12 @@ if command -v bsdtar >/dev/null; then
     sed -i 's/^license=(MIT)$/license=(MIT CC-BY-4.0)/' "$sb2/r/pkgbuilds/hello/PKGBUILD"
     unit "sbom: every licence of the PKGBUILD is declared" "MIT AND CC-BY-4.0" "$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
         jq -r '.packages[] | select(.SPDXID == "SPDXRef-Package") | .licenseDeclared')"
+    sed -i "s/^license=(MIT CC-BY-4.0)\$/license=(MIT 'Apache-2.0 OR BSD-3-Clause')/" "$sb2/r/pkgbuilds/hello/PKGBUILD"
+    unit "sbom: a licence expression is grouped" "MIT AND (Apache-2.0 OR BSD-3-Clause)" "$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license MIT "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '.packages[] | select(.SPDXID == "SPDXRef-Package") | .licenseDeclared')"
+    sed -i 's/^license=(.*)$/license=()/' "$sb2/r/pkgbuilds/hello/PKGBUILD"
+    unit "sbom: no licence in the PKGBUILD falls back to --license" "Zlib" "$(PKGS_ROOT=$sb2/r "$here/bin/sbom" --license Zlib "$sb2/hello.pkg.tar.zst" "$sb2/r/pkgbuilds/hello" 2>/dev/null |
+        jq -r '.packages[] | select(.SPDXID == "SPDXRef-Package") | .licenseDeclared')"
 fi
 # ldd -r: a required library that binds now and misses a symbol stops the
 # program from starting, so it fails the program; a lazily bound one is a note.
