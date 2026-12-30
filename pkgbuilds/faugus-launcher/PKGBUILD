@@ -2,7 +2,7 @@
 # Faugus Launcher: a small GTK4/libadwaita game launcher through UMU and
 # Proton, with Steam, Epic, GOG and Battle.net helpers. MIT.
 # Built from the release tag's source (pinned by SHA-256) with upstream's
-# meson recipe; every Python and GTK dependency comes from the Arch snapshot.
+# meson recipe (its artwork is CC-BY-4.0, with its own licence file); every Python and GTK dependency comes from the Arch snapshot.
 #
 # Like other game launchers it downloads its runtime tools (its umu-launcher
 # build, legendary, gogdl) into the user's data folder when first needed;
@@ -14,7 +14,7 @@ pkgrel=1
 pkgdesc='Lightweight launcher for games through UMU and Proton (Simurvan build)'
 arch=(any)
 url='https://github.com/Faugus/faugus-launcher'
-license=(MIT)
+license=(MIT CC-BY-4.0)
 depends=(gtk4 icoextract libadwaita libmanette python python-gobject python-pillow
          python-psutil python-qrcode python-requests python-vdf webkitgtk-6.0)
 makedepends=(gettext meson)
@@ -39,4 +39,7 @@ check() {
 
 package() {
     DESTDIR="$pkgdir" meson install -C build --no-rebuild
+    # The artwork's own licence and attribution (meson installs only the
+    # top-level MIT one).
+    install -Dm644 "$pkgname-$pkgver/assets/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-ARTWORK"
 }
