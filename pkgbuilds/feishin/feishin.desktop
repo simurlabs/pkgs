@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Feishin
+GenericName=Music Player
+Comment=Music player for Navidrome, Jellyfin and other self-hosted music servers
+Exec=/usr/bin/feishin %U
+Icon=feishin
+Terminal=false
+Type=Application
+StartupWMClass=feishin
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;player;navidrome;jellyfin;subsonic;

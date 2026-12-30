@@ -1,0 +1,67 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Feishin: a modern music player for self-hosted music servers (Navidrome,
+# Jellyfin, OpenSubsonic), with MPV or web playback, lyrics and smart
+# playlists. GPL-3.0-only; the bundled Electron runtime is MIT with
+# Chromium's licences.
+#
+# Upstream's Linux release tarball, pinned by SHA-256 (the digest GitHub
+# records for the asset; its file name has no version, so the source is
+# saved under one). Laid out in /opt/feishin like the other Electron
+# packages; /usr/bin/feishin links to it; the app's own icons. The setuid
+# chrome-sandbox helper is installed without its setuid bit (Electron then
+# sandboxes with unprivileged user namespaces). The desktop entry is ours.
+
+pkgname=feishin
+pkgver=1.17.0
+pkgrel=1
+pkgdesc='Music player for self-hosted music servers (Simurvan package of the upstream release)'
+arch=(x86_64)
+url='https://github.com/jeffvli/feishin'
+license=(GPL-3.0-only MIT)
+depends=(alsa-lib at-spi2-core gtk3 libcups libdrm libxkbcommon libxss mesa nss xdg-utils)
+optdepends=('mpv: the MPV playback engine (gapless, more formats)'
+            'libnotify: notifications')
+options=(!strip !debug)
+_dir=Feishin-linux-x64
+source=("$pkgname-$pkgver.tar.xz::$url/releases/download/v$pkgver/$_dir.tar.xz"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/jeffvli/feishin/v$pkgver/LICENSE"
+        feishin.desktop)
+noextract=("$pkgname-$pkgver.tar.xz")
+sha256sums=('75f5f9bd13e9c7177875075440b16eb6176925dab3bf0d155220eb44e4f7ee82'
+            '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
+            'd3582fbc4fe3a6de4f64b8d19777dd54eb5242fc081de77f16e6e34ee2cd77ed')
+
+prepare() {
+    rm -rf "$_dir"
+    bsdtar --no-same-owner --no-same-permissions -xf "$pkgname-$pkgver.tar.xz"
+}
+
+check() {
+    local f
+    for f in feishin chrome-sandbox resources/app.asar resources/assets/icons/256x256.png \
+        LICENSE.electron.txt LICENSES.chromium.html; do
+        [[ -f $_dir/$f ]] || {
+            echo "the release has no $f" >&2
+            return 1
+        }
+    done
+}
+
+package() {
+    local dest=$pkgdir/opt/feishin s
+    install -d "$dest" "$pkgdir/usr/bin"
+    cp -a "$_dir"/. "$dest/"
+    # Everything root-owned, nothing setuid or writable by others; the
+    # programs keep their execute bits.
+    chmod -R u=rwX,go=rX "$dest"
+    chmod 755 "$dest/feishin" "$dest/chrome-sandbox" "$dest/chrome_crashpad_handler"
+    ln -s /opt/feishin/feishin "$pkgdir/usr/bin/feishin"
+    for s in 16 24 32 48 64 128 256 512 1024; do
+        install -Dm644 "$_dir/resources/assets/icons/${s}x${s}.png" \
+            "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/feishin.png"
+    done
+    install -Dm644 feishin.desktop "$pkgdir/usr/share/applications/feishin.desktop"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$_dir/LICENSE.electron.txt" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.electron.txt"
+    install -Dm644 "$_dir/LICENSES.chromium.html" "$pkgdir/usr/share/licenses/$pkgname/LICENSES.chromium.html"
+}
