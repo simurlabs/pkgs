@@ -17,7 +17,7 @@
 # Left out: upstream's settings plugin for another desktop.
 
 pkgname=voxtype
-pkgver=1.4.5
+pkgver=2.0.0
 pkgrel=1
 pkgdesc='Push-to-talk voice-to-text that types where the cursor is (Simurvan build)'
 arch=(x86_64)
@@ -43,7 +43,7 @@ backup=(etc/voxtype/config.toml)
 options=(!lto !debug)
 install=voxtype.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/peteonrails/voxtype/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('c76f2032f0a7af089a52ba966b91667297552f61eaf07b49e19ba30a09627e4d')
+sha256sums=('9362ca5f6870f6ce2dc68041c471ebce458007f065f69a03e0f3d331e9c5c677')
 
 _features_companion=osd-gtk4,osd-native,meetings-gtk4
 _gguf=gguf,cohere-gguf,parakeet-gguf
